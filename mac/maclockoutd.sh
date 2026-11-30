@@ -39,6 +39,9 @@ LOG=$BASE/maclockout.log
 SITES=$BASE/blocked_sites  # last list of blocked sites from the server
 BROWSERS=$BASE/allowed_browsers  # last list of allowed browsers (bundle IDs) from the server
 ADULT=$BASE/adult_filter   # "true" while the server asks for the adult-site filter
+PROFILE_STATE=$BASE/chrome_profile  # current | outdated | missing | not_needed (for maclockout status)
+PROFILE_FILE=${MACLOCKOUT_PROFILE:-"/Users/Shared/Mac Lockout Chrome.mobileconfig"}
+PROFILE_ID=com.randy.maclockout.chrome
 FAMILY_DOH="https://family.cloudflare-dns.com/dns-query"
 HOSTS=${MACLOCKOUT_HOSTS:-/etc/hosts}
 CHROME_POLICY=${MACLOCKOUT_CHROME_POLICY:-"/Library/Managed Preferences/com.google.Chrome.plist"}
@@ -173,43 +176,147 @@ apply_hosts() {   # $1 domains
   return 0
 }
 
+# Chrome's policy keys, as plist XML (inside a <dict>).
+chrome_keys() {   # $1 domains, $2 adult filter (true or anything else)
+  local d
+  if [ -n "$1" ]; then
+    echo '<key>URLBlocklist</key><array>'
+    for d in $1; do echo "<string>$d</string>"; done
+    echo '</array>'
+  fi
+  if [ "$2" = true ]; then
+    echo '<key>SafeSitesFilterBehavior</key><integer>1</integer>'
+    echo '<key>ForceGoogleSafeSearch</key><true/>'
+    echo '<key>DnsOverHttpsMode</key><string>secure</string>'
+    echo "<key>DnsOverHttpsTemplates</key><string>$FAMILY_DOH</string>"
+  fi
+}
+PLIST_HEAD='<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+
 # Returns 0 if it changed Chrome's policy file.
 apply_chrome() {  # $1 domains, $2 adult filter (true or anything else)
-  local d tmp
+  local tmp
   if [ -z "$1" ] && [ "$2" != true ]; then
     [ -e "$CHROME_POLICY" ] || return 1
     rm -f "$CHROME_POLICY"; return 0
   fi
   mkdir -p "$(dirname "$CHROME_POLICY")"
   tmp="$CHROME_POLICY.maclockout.tmp"
-  {
-    echo '<?xml version="1.0" encoding="UTF-8"?>'
-    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
-    echo '<plist version="1.0"><dict>'
-    if [ -n "$1" ]; then
-      echo '<key>URLBlocklist</key><array>'
-      for d in $1; do echo "<string>$d</string>"; done
-      echo '</array>'
-    fi
-    if [ "$2" = true ]; then
-      echo '<key>SafeSitesFilterBehavior</key><integer>1</integer>'
-      echo '<key>ForceGoogleSafeSearch</key><true/>'
-      echo '<key>DnsOverHttpsMode</key><string>secure</string>'
-      echo "<key>DnsOverHttpsTemplates</key><string>$FAMILY_DOH</string>"
-    fi
-    echo '</dict></plist>'
-  } > "$tmp"
+  { echo "$PLIST_HEAD"; echo '<plist version="1.0"><dict>'; chrome_keys "$1" "$2"; echo '</dict></plist>'; } > "$tmp"
   if cmp -s "$tmp" "$CHROME_POLICY"; then rm -f "$tmp"; return 1; fi
   chmod 644 "$tmp"; mv -f "$tmp" "$CHROME_POLICY"
   return 0
 }
 
+# macOS caches preference files (cfprefsd), and a policy file written straight
+# to disk isn't always seen: on Nov 30 2026 a restarted Chrome still showed the
+# new keys as "Not set" until Reload policies. So after every change, restart
+# cfprefsd (launchd starts it again on demand), then touch the file so Chrome's
+# watcher reloads its policies from the fresh copy.
+refresh_prefs() {
+  killall cfprefsd 2>/dev/null
+  sleep 1
+  touch "$CHROME_POLICY" 2>/dev/null
+  log "preferences cache refreshed (Chrome reloads its policies)"
+}
+
+# ---- the Chrome profile --------------------------------------------------------
+# macOS deletes hand-written files in /Library/Managed Preferences at every login
+# and logout (its own managed settings, Screen Time's, are rewritten then), and
+# Chrome can start in that gap with no policies at all. A configuration profile
+# is managed by macOS itself: it writes the profile's settings back at every
+# login, so Chrome always starts with them. Installing one needs Randy's approval
+# in System Settings, so the daemon only writes the profile file to
+# /Users/Shared and asks him (a dialog) to install it.
+#   profile installed and current → the daemon leaves Chrome's policy file to macOS
+#   installed but outdated (the list changed) → same, and asks for the new one
+#   not installed (or removed) → the daemon writes the policy file itself, as before
+PROFILE_SAID=""; PROFILE_SAID_AT=0; PROFILE_SAID_TO=""
+
+profile_version() {   # $1 domains, $2 adult filter → 8 hex characters
+  printf '%s|%s' "$1" "$2" | shasum | cut -c1-8
+}
+uuid_of() {           # $1 text → a stable UUID-shaped string
+  local h; h=$(printf '%s' "$1" | shasum | tr 'a-f' 'A-F')
+  echo "${h:0:8}-${h:8:4}-${h:12:4}-${h:16:4}-${h:20:12}"
+}
+
+# Writes the profile file when its version differs. Returns 0 if it wrote it.
+write_profile() {     # $1 domains, $2 adult filter, $3 version
+  local tmp
+  grep -q "Version $3\." "$PROFILE_FILE" 2>/dev/null && return 1
+  tmp="$PROFILE_FILE.tmp"
+  {
+    echo "$PLIST_HEAD"
+    echo '<plist version="1.0"><dict>'
+    echo '<key>PayloadContent</key><array><dict>'
+    echo '<key>PayloadType</key><string>com.google.Chrome</string>'
+    echo "<key>PayloadIdentifier</key><string>$PROFILE_ID.policy</string>"
+    echo "<key>PayloadUUID</key><string>$(uuid_of "$PROFILE_ID.policy $3")</string>"
+    echo '<key>PayloadVersion</key><integer>1</integer>'
+    echo '<key>PayloadDisplayName</key><string>Google Chrome</string>'
+    chrome_keys "$1" "$2"
+    echo '</dict></array>'
+    echo '<key>PayloadDisplayName</key><string>Mac Lockout: Chrome</string>'
+    echo "<key>PayloadDescription</key><string>Blocked sites and the adult-site filter in Chrome, from Mac Lockout. Version $3.</string>"
+    echo "<key>PayloadIdentifier</key><string>$PROFILE_ID</string>"
+    echo '<key>PayloadScope</key><string>System</string>'
+    echo '<key>PayloadType</key><string>Configuration</string>'
+    echo "<key>PayloadUUID</key><string>$(uuid_of "$PROFILE_ID $3")</string>"
+    echo '<key>PayloadVersion</key><integer>1</integer>'
+    echo '</dict></plist>'
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 644 "$tmp"; mv -f "$tmp" "$PROFILE_FILE"
+  return 0
+}
+
+# current | outdated | missing, for the installed profile vs version $1.
+profile_state() {
+  local out pfx
+  out=$(profiles show -type configuration 2>/dev/null)
+  pfx=$(printf '%s\n' "$out" | grep -m1 "attribute: profileIdentifier: $PROFILE_ID\$" | sed 's/ attribute:.*//')
+  [ -n "$pfx" ] || { echo missing; return 0; }
+  printf '%s\n' "$out" | grep -F "$pfx attribute: configurationDescription:" | grep -q "Version $1\." && echo current || echo outdated
+}
+
+# Asks for the profile in a dialog: on a change, on a new login, and every hour.
+ask_for_profile() {   # $1 state, $2 user
+  local now msg
+  now=$(date +%s)
+  [ -n "$2" ] || return 0
+  [ "$1" = "$PROFILE_SAID" ] && [ "$2" = "$PROFILE_SAID_TO" ] && [ $((now - PROFILE_SAID_AT)) -lt 3600 ] && return 0
+  PROFILE_SAID=$1; PROFILE_SAID_TO=$2; PROFILE_SAID_AT=$now
+  case "$1" in
+    missing)  msg="Install the Mac Lockout Chrome profile, so Chrome keeps its blocks after every login: open /Users/Shared/Mac Lockout Chrome.mobileconfig, then approve it in System Settings, General, Device Management." ;;
+    outdated) msg="The Chrome block list changed: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve the new version in System Settings, General, Device Management." ;;
+    *) return 0 ;;
+  esac
+  log "asked for the Chrome profile ($1)"
+  tell_user "$2" "$msg"
+}
+
 apply_blocks() {
-  local sites adult
+  local sites adult version state
   sites=$(blocked_sites)
   adult=$(cat "$ADULT" 2>/dev/null | tr -d '[:space:]')
   apply_hosts "$sites" && log "hosts file: blocking ${sites:-nothing}"
-  apply_chrome "$sites" "$adult" && log "Chrome policy: blocking ${sites:-nothing}; adult filter ${adult:-off}"
+  if [ -z "$sites" ] && [ "$adult" != true ]; then
+    state=not_needed
+  else
+    version=$(profile_version "$sites" "$adult")
+    write_profile "$sites" "$adult" "$version" && log "Chrome profile file written (version $version): $PROFILE_FILE"
+    state=$(profile_state "$version")
+  fi
+  [ "$(cat "$PROFILE_STATE" 2>/dev/null)" = "$state" ] || { echo "$state" > "$PROFILE_STATE"; chmod 644 "$PROFILE_STATE"; log "Chrome profile: $state"; }
+  # With the profile installed, macOS owns Chrome's policy file: leave it alone.
+  if [ "$state" != current ] && [ "$state" != outdated ]; then
+    if apply_chrome "$sites" "$adult"; then
+      log "Chrome policy: blocking ${sites:-nothing}; adult filter ${adult:-off}"
+      refresh_prefs
+    fi
+  fi
+  ask_for_profile "$state" "${u:-}"
   return 0
 }
 

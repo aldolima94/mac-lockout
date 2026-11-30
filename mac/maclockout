@@ -128,7 +128,13 @@ blocks() {
   echo "Blocked sites:    $s"
   [ "$(field adult_filter)" = true ] && echo "Adult sites:      blocked in Chrome (filter + family DNS)"
   grep -q '^# >>> maclockout blocked sites' "$HOSTS" 2>/dev/null || echo "  hosts file      NOT in place (the daemon puts it back within 5 s)"
-  [ -f "$CHROME_POLICY" ] || echo "  Chrome policy   NOT in place (the daemon puts it back within 5 s)"
+  case "$(cat "$BASE/chrome_profile" 2>/dev/null)" in
+    current)  echo "  Chrome profile  installed (macOS keeps Chrome's blocks through logins)" ;;
+    outdated) echo "  Chrome profile  OUTDATED: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve it" ;;
+    missing)  echo "  Chrome profile  NOT installed: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve it"
+              [ -f "$CHROME_POLICY" ] || echo "  Chrome policy   NOT in place (the daemon puts it back within 5 s)" ;;
+    *)        [ -f "$CHROME_POLICY" ] || echo "  Chrome policy   NOT in place (the daemon puts it back within 5 s)" ;;
+  esac
   return 0
 }
 

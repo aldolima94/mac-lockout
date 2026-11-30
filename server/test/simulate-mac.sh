@@ -11,6 +11,7 @@ PORT=${PORT:-8799}; URL=http://127.0.0.1:$PORT
 echo root > "$FAKE/console"
 # Blocked sites go to stand-ins for /etc/hosts and Chrome's managed policy.
 export MACLOCKOUT_HOSTS=$W/hosts MACLOCKOUT_CHROME_POLICY="$W/Managed Preferences/com.google.Chrome.plist"
+export MACLOCKOUT_PROFILE="$W/Mac Lockout Chrome.mobileconfig"
 printf '127.0.0.1\tlocalhost\n::1             localhost\n' > "$MACLOCKOUT_HOSTS"
 
 cat > "$BIN/stat" <<EOF
@@ -32,6 +33,11 @@ case "\$*" in
 esac
 EOF
 for c in dscacheutil killall; do printf '#!/bin/bash\necho "%s $*" >> "%s/calls"\n' "$c" "$FAKE" > "$BIN/$c"; done
+# profiles: prints whatever the test put in $FAKE/profiles (the installed profiles).
+cat > "$BIN/profiles" <<EOF
+#!/bin/bash
+cat "$FAKE/profiles" 2>/dev/null; exit 0
+EOF
 cat > "$BIN/pkill" <<EOF
 #!/bin/bash
 echo "pkill \$*" >> "$FAKE/calls"; echo root > "$FAKE/console"
@@ -85,16 +91,47 @@ grep -q '^127.0.0.1.localhost$' "$MACLOCKOUT_HOSTS" && ok "hosts file keeps its 
   && ok "Chrome DNS forced through the family resolver" || bad "Chrome secure DNS"
 [ "$(plutil -extract ForceGoogleSafeSearch raw -o - "$MACLOCKOUT_CHROME_POLICY")" = true ] && ok "SafeSearch forced" || bad "ForceGoogleSafeSearch"
 grep -q 'killall -HUP mDNSResponder' "$FAKE/calls" && ok "DNS cache flushed" || bad "DNS cache not flushed"
+grep -q '^killall cfprefsd$' "$FAKE/calls" && ok "preferences cache refreshed after the Chrome policy changed" || bad "cfprefsd not restarted"
+grep -q "preferences cache refreshed" "$BASE/maclockout.log" && ok "refresh logged" || bad "refresh not logged"
 newlog
 sed -i '' '/x.com/d' "$MACLOCKOUT_HOSTS"; rm -f "$MACLOCKOUT_CHROME_POLICY"
 expect "hosts file: blocking x.com" "hosts edit undone"
 expect "Chrome policy: blocking x.com" "deleted Chrome policy put back"
 sleep 3; [ "$(grep -c 'blocking' "$BASE/maclockout.log")" = 2 ] && ok "no rewrites once in place" || { bad "keeps rewriting"; cat "$BASE/maclockout.log"; }
+[ "$(grep -c 'preferences cache refreshed' "$BASE/maclockout.log")" = 1 ] && ok "cache refreshed once per change, not every tick" || bad "cache refreshed too often"
 [ "$(grep -c '^# >>> maclockout' "$MACLOCKOUT_HOSTS")" = 1 ] && ok "one block in the hosts file" || bad "duplicate hosts block"
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "^Blocked sites:    x.com twitter.com" \
   && ok "maclockout status lists the blocked sites" || bad "maclockout status blocked sites"
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "^Adult sites:      blocked in Chrome" \
   && ok "maclockout status shows the adult filter" || bad "maclockout status adult filter"
+
+echo "Chrome profile — written, asked for, and in charge once installed"
+P="$MACLOCKOUT_PROFILE"
+plutil -lint "$P" >/dev/null 2>&1 && ok "profile file is a valid plist" || bad "profile file missing or invalid"
+[ "$(plutil -extract PayloadContent.0.PayloadType raw -o - "$P" 2>/dev/null)" = com.google.Chrome ] &&
+  [ "$(plutil -extract PayloadContent.0.URLBlocklist.0 raw -o - "$P" 2>/dev/null)" = x.com ] &&
+  [ "$(plutil -extract PayloadContent.0.SafeSitesFilterBehavior raw -o - "$P" 2>/dev/null)" = 1 ] &&
+  [ "$(plutil -extract PayloadScope raw -o - "$P" 2>/dev/null)" = System ] \
+  && ok "profile holds the Chrome blocks, for the whole Mac" || bad "profile content"
+VER=$(sed -n 's/.*Version \([0-9a-f]\{8\}\)\..*/\1/p' "$P" | head -n 1)
+grep -q "Install the Mac Lockout Chrome profile" "$FAKE/calls" \
+  && ok "asks for the profile in a dialog" || bad "no profile dialog"
+fake_profile() {  # $1 version
+  printf '_computerlevel[1] attribute: name: Mac Lockout: Chrome\n_computerlevel[1] attribute: configurationDescription: Blocked sites and the adult-site filter in Chrome, from Mac Lockout. Version %s.\n_computerlevel[1] attribute: profileIdentifier: com.randy.maclockout.chrome\n' "$1" > "$FAKE/profiles"
+}
+newlog; fake_profile "$VER"
+expect "Chrome profile: current" "installed profile seen as current"
+rm -f "$MACLOCKOUT_CHROME_POLICY"; sleep 3
+[ -e "$MACLOCKOUT_CHROME_POLICY" ] && bad "daemon rewrote the policy file macOS owns" || ok "leaves Chrome's policy file to macOS"
+PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "Chrome profile  installed" \
+  && ok "maclockout status shows the profile" || bad "maclockout status profile"
+newlog; : > "$FAKE/calls"; fake_profile 00000000
+expect "Chrome profile: outdated" "an old profile is seen as outdated"
+expect "asked for the Chrome profile (outdated)" "asks for the new version"
+[ -e "$MACLOCKOUT_CHROME_POLICY" ] && bad "wrote the policy file over an outdated profile" || ok "still leaves the policy file alone"
+newlog; rm -f "$FAKE/profiles"
+expect "Chrome profile: missing" "profile removed → missing"
+expect "Chrome policy: blocking x.com" "…and the daemon writes the policy file again"
 
 echo "Other browsers — quit on sight"
 if command -v cc >/dev/null && command -v plutil >/dev/null; then
@@ -126,7 +163,7 @@ fi
 echo "Passes show up in maclockout status"
 R=$(curl -s "$URL/api/pass?key=u&action=day&reason=testing&format=text")
 echo "$R" | grep -q "The pass will unlock in about 1 hour" && ok "day pass requested from the phone endpoint" || bad "day pass request: $R"
-sleep 4
+for i in $(seq 1 15); do grep -q '^day_pass=requested$' "$BASE/state" 2>/dev/null && break; sleep 1; done   # the daemon's next answer
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status > "$W/status.txt"
 grep -q "Day passes:       3 of 4 left this month; requested: confirm from the email before" "$W/status.txt" \
   && ok "maclockout status shows the pending day pass" || { bad "maclockout status passes"; cat "$W/status.txt"; }
