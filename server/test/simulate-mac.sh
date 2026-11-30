@@ -48,7 +48,7 @@ console() { echo "$1" > "$FAKE/console"; }
 newlog() { : > "$BASE/maclockout.log"; }
 
 # ── server ──
-( cd "$ROOT/server" && PORT=$PORT MAC_KEY=m PHONE_KEY=p USER_KEY=u ADMIN_KEY=a CRON_KEY=c DEV_RECOVERY=on node test/local-server.js > "$W/server.log" 2>&1 ) &
+( cd "$ROOT/server" && PORT=$PORT MAC_KEY=m PHONE_KEY=p USER_KEY=u ADMIN_KEY=a CRON_KEY=c DEV_RECOVERY=on exec node test/local-server.js > "$W/server.log" 2>&1 ) &
 SPID=$!; sleep 1.5
 
 printf 'URL="%s"\nKEY="m"\n' "$URL" > "$BASE/config"
@@ -61,7 +61,8 @@ DPID=$!
 trap 'kill $DPID $SPID 2>/dev/null; rm -rf "$W"' EXIT
 
 NIGHT=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^night_active=//p')
-REASON=workout_noncompliance; [ "$NIGHT" = true ] && REASON=nightly_lockout
+# Whatever locks the Mac first right now (the night, the morning brush, a workout…).
+REASON=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^reason=//p')
 echo "(server says night_active=$NIGHT → expected reason $REASON)"
 
 echo "Step 2 — dry run, noncompliant"
@@ -78,6 +79,11 @@ grep -q '^0.0.0.0 www.ifood.com.br$' "$MACLOCKOUT_HOSTS" && grep -q '^:: x.com$'
 grep -q '^127.0.0.1.localhost$' "$MACLOCKOUT_HOSTS" && ok "hosts file keeps its own lines" || bad "hosts file lost localhost"
 [ "$(plutil -extract URLBlocklist.0 raw -o - "$MACLOCKOUT_CHROME_POLICY")" = x.com ] && ok "Chrome URLBlocklist starts with x.com" || bad "Chrome URLBlocklist"
 [ "$(stat -f %Lp "$MACLOCKOUT_CHROME_POLICY")" = 644 ] && ok "Chrome can read the policy (644)" || bad "policy mode"
+[ "$(plutil -extract SafeSitesFilterBehavior raw -o - "$MACLOCKOUT_CHROME_POLICY")" = 1 ] && ok "Chrome adult-site filter on" || bad "SafeSitesFilterBehavior"
+[ "$(plutil -extract DnsOverHttpsMode raw -o - "$MACLOCKOUT_CHROME_POLICY")" = secure ] &&
+  [ "$(plutil -extract DnsOverHttpsTemplates raw -o - "$MACLOCKOUT_CHROME_POLICY")" = https://family.cloudflare-dns.com/dns-query ] \
+  && ok "Chrome DNS forced through the family resolver" || bad "Chrome secure DNS"
+[ "$(plutil -extract ForceGoogleSafeSearch raw -o - "$MACLOCKOUT_CHROME_POLICY")" = true ] && ok "SafeSearch forced" || bad "ForceGoogleSafeSearch"
 grep -q 'killall -HUP mDNSResponder' "$FAKE/calls" && ok "DNS cache flushed" || bad "DNS cache not flushed"
 newlog
 sed -i '' '/x.com/d' "$MACLOCKOUT_HOSTS"; rm -f "$MACLOCKOUT_CHROME_POLICY"
@@ -87,6 +93,8 @@ sleep 3; [ "$(grep -c 'blocking' "$BASE/maclockout.log")" = 2 ] && ok "no rewrit
 [ "$(grep -c '^# >>> maclockout' "$MACLOCKOUT_HOSTS")" = 1 ] && ok "one block in the hosts file" || bad "duplicate hosts block"
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "^Blocked sites:    x.com twitter.com" \
   && ok "maclockout status lists the blocked sites" || bad "maclockout status blocked sites"
+PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "^Adult sites:      blocked in Chrome" \
+  && ok "maclockout status shows the adult filter" || bad "maclockout status adult filter"
 
 echo "Other browsers — quit on sight"
 if command -v cc >/dev/null && command -v plutil >/dev/null; then
@@ -120,7 +128,7 @@ R=$(curl -s "$URL/api/pass?key=u&action=day&reason=testing&format=text")
 echo "$R" | grep -q "The pass will unlock in about 1 hour" && ok "day pass requested from the phone endpoint" || bad "day pass request: $R"
 sleep 4
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status > "$W/status.txt"
-grep -q "day passes    1 of 2 left this month; requested: confirm from the email before" "$W/status.txt" \
+grep -q "Day passes:       3 of 4 left this month; requested: confirm from the email before" "$W/status.txt" \
   && ok "maclockout status shows the pending day pass" || { bad "maclockout status passes"; cat "$W/status.txt"; }
 curl -s "$URL/api/pass?key=u&action=cancel-day" > /dev/null
 
@@ -162,6 +170,27 @@ else
   expect "logged out randy" "logged out after grace" 40
 fi
 
+echo "Daily checks — the 19:00 heads-up (server clock moved to Tue Dec 8 19:30 São Paulo)"
+echo dryrun > "$BASE/mode"
+waitlog "DENIED: .* (mode dryrun)" 30   # let the last step's logout finish
+NOW=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^server_time=//p')
+MINS=$(node -e "console.log(Math.floor((Date.parse('2026-12-08T19:30:00-03:00') - Date.parse('$NOW')) / 60000))")
+curl -s "$URL/__test/advance?minutes=$MINS" > /dev/null
+# Monday's cardio (35 min at 130 bpm, ending Mon 10:00) and Tuesday's morning brush.
+BODY=$(node -e "const e=Date.parse('2026-12-07T10:00:00-03:00'),o=[];for(let t=e-35*60000;t<=e;t+=30000)o.push(new Date(t).toISOString()+',130');console.log(JSON.stringify({samples_csv:o.join('\\n')}))")
+curl -s -X POST "$URL/api/workout" -H "Authorization: Bearer p" -H "Content-Type: application/json" -d "$BODY" | grep -q '"cardio": true' && ok "Monday's cardio recorded" || bad "workout post"
+curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" \
+  -d '{"brushes":[{"start":"2026-12-08T08:00:00-03:00","end":"2026-12-08T08:02:30-03:00"}]}' > /dev/null
+newlog; : > "$FAKE/calls"; console randy
+expect "notice: At 20:00 the Mac locks until you do a workout (30+ min) and brush your teeth (1 of 2 so far)." "heads-up shown on the Mac"
+grep -q "At 20:00 the Mac locks" "$FAKE/calls" && ok "shown in a dialog" || bad "no dialog"
+sleep 5; [ "$(grep -c 'notice:' "$BASE/maclockout.log")" = 1 ] && ok "shown once" || bad "notice repeated"
+PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status > "$W/status.txt"
+grep -q "^Today's workout:  not yet (any workout, 30+ min)" "$W/status.txt" && grep -q "^Brushes today:    1 of 2 by 20:00" "$W/status.txt" \
+  && ok "maclockout status shows today's checks" || { bad "maclockout status checks"; cat "$W/status.txt"; }
+curl -s "$URL/__test/advance?minutes=31" > /dev/null
+expect "LOCKED OUT: workout_due" "20:00 → locked: workout due"
+
 echo "Events on the server"
 curl -s "$URL/api/events?key=a" | grep -o '"type": "[a-z-]*"' | sort | uniq -c | sed 's/^/    /'
 
@@ -182,7 +211,7 @@ expect "YOU WOULD BE LOCKED OUT: no_recent_allow" "lease expired → denied" 15
 
 echo "Stop signal — SIGTERM sends Healthchecks /start"
 HCPORT=$((PORT + 1)); mkdir -p "$W/hc"
-( cd "$W/hc" && python3 -m http.server "$HCPORT" > "$W/hc.log" 2>&1 ) & HCPID=$!
+( cd "$W/hc" && exec python3 -m http.server "$HCPORT" > "$W/hc.log" 2>&1 ) & HCPID=$!
 sleep 1
 printf 'URL="http://127.0.0.1:1"\nKEY="m"\nHC_URL="http://127.0.0.1:%s/ping/abc"\n' "$HCPORT" > "$BASE/config"
 sleep 2; kill -TERM $DPID; sleep 2
