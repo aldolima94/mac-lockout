@@ -10,9 +10,9 @@ export const K = {
   policy: P + "policy", sessions: P + "sessions", override: P + "override",
   last: P + "lastDecision", inUse: P + "inUse", macLast: P + "macLastSeen",
   phoneLast: P + "phoneLastSeen", events: P + "events",
-  passes: P + "passes", escalation: P + "escalation", vacAlarm: P + "vacationAlarm",
+  passes: P + "passes", escalation: P + "escalation",
   mailFail: P + "mailFailed", lock: P + "lock",
-  brushes: P + "brushes", usage: P + "usage", reading: P + "reading",
+  brushes: P + "brushes", usage: P + "usage", reading: P + "reading", weights: P + "weights",
 };
 
 let _redis;
@@ -21,7 +21,7 @@ export const redis = () => (_redis ||= globalThis.__TEST_REDIS__ || Redis.fromEn
 export const devRecovery = () => process.env.DEV_RECOVERY === "on";
 
 // ── keys ─────────────────────────────────────────────────────────────────────
-//   MAC_KEY    the Mac daemon          PHONE_KEY  the workout Shortcut
+//   MAC_KEY    the Mac daemon          PHONE_KEY  the phone's Shortcuts (workouts, brushing, Books, weight)
 //   USER_KEY   you: status + passes    ADMIN_KEY  your partner: policy changes, admin actions
 //   CRON_KEY   the scheduler (/api/tick)
 function given(req) {
@@ -52,9 +52,9 @@ export const newToken = () => randomBytes(18).toString("base64url");
 
 // ── loading everything decide() needs, in one round trip ─────────────────────
 export async function loadState() {
-  const [policyState, sessions, override, last, inUse, macLast, passes, escalation, vacAlarm, brushes, usage, reading] =
-    await redis().mget(K.policy, K.sessions, K.override, K.last, K.inUse, K.macLast, K.passes, K.escalation, K.vacAlarm, K.brushes, K.usage, K.reading);
-  return { policyState, sessions: sessions || [], override, last, inUse, macLast, passes: passes || [], escalation, vacAlarm, brushes: brushes || [], usage, reading };
+  const [policyState, sessions, override, last, inUse, macLast, passes, escalation, brushes, usage, reading, weights] =
+    await redis().mget(K.policy, K.sessions, K.override, K.last, K.inUse, K.macLast, K.passes, K.escalation, K.brushes, K.usage, K.reading, K.weights);
+  return { policyState, sessions: sessions || [], override, last, inUse, macLast, passes: passes || [], escalation, brushes: brushes || [], usage, reading, weights: weights || [] };
 }
 
 // One writer at a time for the passes list (the scheduler vs. your requests).

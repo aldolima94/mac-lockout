@@ -4,7 +4,7 @@
 // included. The server's clock is the time of each event.
 // Add ?format=text (or "format": "text" in the body) for a short plain answer with your weekend time.
 
-import { decide } from "../lib/rules.js";
+import { decide, inputsFrom } from "../lib/rules.js";
 import { readingEvent, weekendText } from "../lib/weekend.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, devRecovery } from "../lib/store.js";
 
@@ -23,7 +23,7 @@ export default async function handler(req, res) {
   await redis().set(K.phoneLast, now);
   await logEvent({ type: `read-${event}`, result: r.result, minutes: r.minutes });
 
-  const d = decide({ now, policyState: st.policyState, sessions: st.sessions, override: st.override, devRecovery: devRecovery(), passes: st.passes, brushes: st.brushes, usage: st.usage, reading: r.state });
+  const d = decide(inputsFrom(st, { now, devRecovery: devRecovery(), reading: r.state }));
   if ((req.query.format || body.format) === "text") {
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     return res.status(200).send(`Reading: ${r.result}.\n\n${weekendText(d.weekend)}\n`);

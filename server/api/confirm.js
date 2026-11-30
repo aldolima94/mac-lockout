@@ -3,7 +3,8 @@
 // GET shows the question with two buttons; the buttons POST back here.
 // (Two steps so that an email scanner opening the link can't confirm anything.)
 
-import { effectivePolicy, satisfactoryEnds } from "../lib/rules.js";
+import { effectivePolicy, workoutEndsFor } from "../lib/rules.js";
+import { V4_FROM } from "../lib/checks.js";
 import { dayStatus, confirmDayPass, cancelDayPass, lapseAt } from "../lib/passes.js";
 import { fmtNY } from "../lib/time.js";
 import { redis, K, readBody, loadState, logEvent, withLock } from "../lib/store.js";
@@ -13,7 +14,7 @@ export default async function handler(req, res) {
   const input = { ...req.query, ...(req.method === "POST" ? readBody(req) : {}) };
   const token = String(input.t || "");
   const now = Date.now();
-  const ctxOf = st => ({ now, policy: effectivePolicy(st.policyState, now), workoutEnds: satisfactoryEnds(st.sessions, now) });
+  const ctxOf = st => ({ now, policy: effectivePolicy(st.policyState, now), workoutEnds: workoutEndsFor(st.sessions, now) });
 
   if (req.method !== "POST") {
     const st = await loadState();
@@ -24,7 +25,9 @@ export default async function handler(req, res) {
     if (status === "requested") {
       const pol = ctxOf(st).policy;
       return page(res, 200, "Are you sure?", facts +
-        `<p>If you confirm, the day pass activates ${pol.dayPassActivateMinutes} minutes from now and covers the workout rule for ${pol.dayPassHours} h. ` +
+        (now + pol.dayPassActivateMinutes * 60_000 >= V4_FROM
+          ? `<p>If you confirm, the day pass activates ${pol.dayPassActivateMinutes} minutes from now and counts as one workout (cardio included). `
+          : `<p>If you confirm, the day pass activates ${pol.dayPassActivateMinutes} minutes from now and covers the workout rule for ${pol.dayPassHours} h. `) +
         `It's spent once it activates. This link works until ${fmtNY(lapseAt(p))}.</p>` +
         form(token, "confirm", "Yes, I'm sure") + form(token, "cancel", "No, cancel it", true));
     }

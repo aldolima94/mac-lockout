@@ -1,7 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Escalation to the accountability partner. Pure functions only.
 //
-// Out of workout compliance (no workout, no pass covering you):
+// Out of workout compliance (a workout due and not done, no pass covering it;
+// from Dec 7 2026 the daily checks in lib/checks.js decide that):
 //   1. a warning to you only, WARN_AFTER_HOURS after compliance ran out;
 //   2. emails to both of you from PARTNER_AFTER_HOURS, then every PARTNER_REPEAT_HOURS,
 //      until you're back in compliance;
@@ -15,14 +16,17 @@
 import { MIN, HOUR } from "./time.js";
 
 export const WARN_AFTER_HOURS = 0;
+// From Dec 7 2026 a missed 20:00 check is often paid the same evening (a workout
+// at night), so your warning waits until it's still unpaid the next morning.
+export const WARN_AFTER_HOURS_DAILY = 10;
 export const PARTNER_AFTER_HOURS = 24;
 export const PARTNER_REPEAT_HOURS = 24;
 export const WARNING_LEAD_MINUTES = 60;   // the partner is never emailed sooner than this after your warning
 
 // state: { since, warnedAt, partnerStep } | null
-// input: { now, compliant, compliantUntil, requests: [{ at, pending }] }
+// input: { now, compliant, compliantUntil, requests: [{ at, pending }], warnAfterHours? }
 // → { state, send: null | { kind: "warning"|"partner"|"back-on-track", to: "me"|"both", since, step } , holding }
-export function escalate(prev, { now, compliant, compliantUntil, requests = [] }) {
+export function escalate(prev, { now, compliant, compliantUntil, requests = [], warnAfterHours = WARN_AFTER_HOURS }) {
   if (compliant) {
     const told = prev && prev.partnerStep > 0;
     return { state: null, send: told ? { kind: "back-on-track", to: "both", since: prev.since } : null, holding: false };
@@ -34,7 +38,7 @@ export function escalate(prev, { now, compliant, compliantUntil, requests = [] }
 
   const elapsed = now - st.since;
   if (!st.warnedAt) {
-    if (elapsed < WARN_AFTER_HOURS * HOUR) return { state: st, send: null, holding: false };
+    if (elapsed < warnAfterHours * HOUR) return { state: st, send: null, holding: false };
     st.warnedAt = now;
     return { state: st, send: { kind: "warning", to: "me", since: st.since }, holding: false };
   }
@@ -48,22 +52,3 @@ export function escalate(prev, { now, compliant, compliantUntil, requests = [] }
 // When will the partner first hear about this stretch? (for the warning email)
 export const partnerFirstAt = (since, warnedAt) =>
   Math.max(since + PARTNER_AFTER_HOURS * HOUR, warnedAt + WARNING_LEAD_MINUTES * MIN);
-
-// Shutdown alarm around vacations (Healthchecks check of the Mac daemon).
-// While a vacation is active, and for VACATION_ALARM_SLACK_HOURS after it ends
-// unless the Mac has checked in since, the server keeps the check green
-// ("ping"). After that, if the Mac still hasn't checked in, it sends one "start"
-// so the check's normal grace time applies again ("rearm").
-// state: { rearmedFor } | null  → { action: "ping"|"rearm"|null, state }
-export const VACATION_ALARM_SLACK_HOURS = 12;
-const MAC_ALIVE_MINUTES = 10;
-
-export function vacationAlarm(prev, { now, vacationActive, lastVacationEnd, macLastAt }) {
-  if (vacationActive) return { action: "ping", state: prev };
-  if (!lastVacationEnd || now < lastVacationEnd) return { action: null, state: prev };
-  const macAlive = macLastAt && (macLastAt >= lastVacationEnd || now - macLastAt < MAC_ALIVE_MINUTES * MIN);
-  if (macAlive) return { action: null, state: prev };
-  if (prev?.rearmedFor === lastVacationEnd) return { action: null, state: prev };
-  if (now < lastVacationEnd + VACATION_ALARM_SLACK_HOURS * HOUR) return { action: "ping", state: prev };
-  return { action: "rearm", state: { rearmedFor: lastVacationEnd } };
-}

@@ -4,12 +4,15 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { MIN, HOUR, DAY, TIMEZONE, SP_TZ, nyClock, spClock, spAt, dayFromKey, fmtNY, iso } from "./time.js";
-import { passSummary } from "./passes.js";
+import { passSummary, dayPassWorkouts } from "./passes.js";
 import { weekendBank } from "./weekend.js";
 import { dailyBrushing } from "./brushing.js";
+import { dailyChecks, isWorkout, isCardio, nightStartMinFor, V4_FROM } from "./checks.js";
 export { MIN, HOUR, DAY, TIMEZONE, nyClock, fmtNY };
 
-// Workout rule, from Workout Gate v2 (which asked for 20 minutes).
+// Until Dec 7 2026: the 48 h workout rule, from Workout Gate v2 (which asked for
+// 20 minutes). From Dec 7 the daily checks in lib/checks.js replace it; the
+// session detection below stays. Delete the 48 h parts once Dec 7 has passed.
 export const RULE = {
   elevatedBpm: 120,   // "elevated" = heart rate above this
   minDurationMin: 25, // a satisfactory workout lasts at least this long…
@@ -25,18 +28,17 @@ export const minDurationFor = start => (start < LONGER_WORKOUTS_FROM ? 20 : RULE
 // (back toward the baseline) waits LOOSEN_DELAY_HOURS; going past the
 // baseline is refused.
 export const BASELINE = {
-  workoutWindowHours: { value: 48, stricter: "lower", min: 1 },   // max time between workouts
-  nightStartHourSP:   { value: 22, stricter: "lower", min: 12 },  // nightly lockout starts (São Paulo)
-  nightEndHourSP:     { value: 6,  stricter: "higher", max: 12 }, // nightly lockout ends (São Paulo)
-  // Passes (lib/passes.js). They only ever cover the workout rule.
-  dayPassesPerMonth:      { value: 2,  stricter: "lower",  min: 0 },    // per calendar month (NY); 0 = off
-  dayPassHours:           { value: 24, stricter: "lower",  min: 1 },    // how long a day pass covers you
+  nightStartMinuteSP: { value: 23 * 60 + 30, stricter: "lower", min: 12 * 60 },  // nightly lockout starts, minutes after midnight São Paulo (23:30)
+  nightEndHourSP:     { value: 6,  stricter: "higher", max: 12 },  // nightly lockout ends (São Paulo)
+  weightGoalKg:       { value: 85, stricter: "lower",  min: 40 },  // at or under this on Friday: no weekend workout needed
+  // Day passes (lib/passes.js). They only ever cover a workout.
+  dayPassesMonthly:       { value: 4,  stricter: "lower",  min: 0 },    // per calendar month (NY); 0 = off
   dayPassAskMinutes:      { value: 30, stricter: "higher", max: 720 },  // request → "are you sure?" email
   dayPassActivateMinutes: { value: 30, stricter: "higher", max: 720 },  // confirm → active
-  vacationDays:           { value: 5,  stricter: "lower",  min: 1 },    // how long a vacation covers you
-  vacationsPerYear:       { value: 4,  stricter: "lower",  min: 0 },    // per calendar year (NY); 0 = off
-  vacationGapDays:        { value: 90, stricter: "higher", max: 365 },  // at most one vacation per rolling N days
-  vacationNoticeHours:    { value: 24, stricter: "higher", max: 720 },  // schedule at least this far ahead
+  // Until Dec 7 2026 only (then delete):
+  workoutWindowHours: { value: 48, stricter: "lower", min: 1 },    // max time between workouts
+  nightStartHourSP:   { value: 22, stricter: "lower", min: 12 },   // nightly lockout starts (São Paulo)
+  dayPassHours:       { value: 24, stricter: "lower", min: 1 },    // how long a day pass covers you
 };
 export const LOOSEN_DELAY_HOURS = 72;
 
@@ -54,19 +56,21 @@ export const IN_USE_GAP_MINUTES = 15; // reports further apart than this start a
 // Is the nightly lockout active at `now`? São Paulo time. Window always crosses midnight.
 export function nightly(now, policy) {
   const { h, m, s } = spClock(now);
-  const start = policy.nightStartHourSP, end = policy.nightEndHourSP;
-  const active = h >= start || h < end;
-  const secOfDay = h * 3600 + m * 60 + s;
-  const until = target => ((target * 3600 - secOfDay) % 86400 + 86400) % 86400;
+  const start = nightStartMinFor(now, policy), end = policy.nightEndHourSP * 60;
+  const minOfDay = h * 60 + m;
+  const active = minOfDay >= start || minOfDay < end;
+  const secOfDay = minOfDay * 60 + s;
+  const until = target => ((target * 60 - secOfDay) % 86400 + 86400) % 86400;
   return {
     active,
-    window: `${pad(start)}:00–${pad(end)}:00 ${SP_TZ}`,
+    window: `${hhmm(start)}–${hhmm(end)} ${SP_TZ}`,
     // São Paulo has no daylight saving time, so this is exact.
     secondsUntilStart: active ? 0 : until(start),
     secondsUntilEnd: active ? until(end) : 0,
   };
 }
 const pad = n => String(n).padStart(2, "0");
+const hhmm = min => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
 
 // ── workouts: heart-rate readings → sessions (Workout Gate v2, unchanged) ────
 
@@ -101,7 +105,9 @@ export function detectSessions(samples) {
       durationMin: round1(durationMin),
       elevatedMin: round1(elevatedMin),
       maxBpm: x.maxBpm,
-      pass: isSatisfactory({ start: new Date(x.start).toISOString(), durationMin, elevatedMin }),
+      pass: isSatisfactory({ start: new Date(x.start).toISOString(), durationMin, elevatedMin }),   // the 48 h rule (until Dec 7)
+      workout: isWorkout({ durationMin, elevatedMin }),                                            // from Dec 7: counts as a workout…
+      cardio: isCardio({ durationMin, elevatedMin }),                                              // …and as cardio
     };
   });
 }
@@ -193,30 +199,52 @@ export function applyChange(state, key, value, now) {
 
 // ── the decision ─────────────────────────────────────────────────────────────
 
-// inputs: { now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading }
-export function decide({ now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading }) {
+// End times of the workouts that count (≤ now): before Dec 7 the 48 h rule's
+// satisfactory ones, from Dec 7 any 30-minute one (lib/checks.js).
+export const workoutEndsFor = (sessions, now) => (sessions || [])
+  .filter(s => (Date.parse(s.end) < V4_FROM ? isSatisfactory(s) : isWorkout(s)) && Date.parse(s.end) <= now)
+  .map(s => Date.parse(s.end));
+
+// Everything decide() needs from loadState() (lib/store.js), with any overrides.
+export const inputsFrom = (st, extra) => ({
+  policyState: st.policyState, sessions: st.sessions, override: st.override, passes: st.passes,
+  brushes: st.brushes, usage: st.usage, reading: st.reading, weights: st.weights, ...extra,
+});
+
+// inputs: { now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights }
+export function decide({ now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights }) {
   const policy = effectivePolicy(policyState, now);
   const night = nightly(now, policy);
-  const workout = compliance(now, sessions || [], policy.workoutWindowHours);   // real workouts only
-  const workoutEnds = satisfactoryEnds(sessions, now);
-  const pass = passSummary(passes || [], { now, policy, workoutEnds });
+  const workoutEnds = workoutEndsFor(sessions, now);
+  const passCtx = { now, policy, workoutEnds };
+  const pass = passSummary(passes || [], passCtx);
   const brushing = dailyBrushing(now, brushes);   // brushed today? (lib/brushing.js)
-  const weekend = weekendBank({ now, policy, workoutEnds, brushes, usage, reading });
+  const weekend = weekendBank({ now, policy, workoutEnds: satisfactoryEnds(sessions, now), brushes, usage, reading });
 
-  // Workout rule, overall: a real workout OR a pass covering you.
-  const wUntil = workout.compliantUntil ? Date.parse(workout.compliantUntil) : null;
-  const cover = pass.cover;
-  const compliant = workout.compliant || Boolean(cover);
-  const untilMs = compliant
-    ? Math.max(workout.compliant ? wUntil : 0, cover ? cover.until : 0)
-    : (wUntil === null && pass.lastCoverEnd === null ? null : Math.max(wUntil ?? 0, pass.lastCoverEnd ?? 0));
-  const via = workout.compliant ? "workout" : cover ? cover.kind : null;
+  let checks = null, comp, untilMs = null, workout;
+  if (now >= V4_FROM) {
+    // The daily checks (lib/checks.js): a day pass is one workout.
+    checks = dailyChecks({ now, policy, sessions, passTimes: dayPassWorkouts(passes, passCtx), brushes, weights, reading });
+    comp = checks.compliance;
+    workout = { lastWorkout: checks.lastWorkout, lastCardio: checks.lastCardio, lastSatisfactoryWorkout: checks.lastWorkout };
+  } else {
+    // Until Dec 7: a satisfactory workout in the last 48 h OR a pass covering you.
+    workout = compliance(now, sessions || [], policy.workoutWindowHours);   // real workouts only
+    const wUntil = workout.compliantUntil ? Date.parse(workout.compliantUntil) : null;
+    const cover = pass.cover;
+    const compliant = workout.compliant || Boolean(cover);
+    untilMs = compliant
+      ? Math.max(workout.compliant ? wUntil : 0, cover ? cover.until : 0)
+      : (wUntil === null && pass.lastCoverEnd === null ? null : Math.max(wUntil ?? 0, pass.lastCoverEnd ?? 0));
+    comp = { compliant, until: iso(untilMs), via: workout.compliant ? "workout" : cover ? cover.kind : null };
+  }
 
   let allowed = true, reason = null;
   if (night.active) { allowed = false; reason = "nightly_lockout"; }
   else if (!brushing.met) { allowed = false; reason = "not_brushed_today"; }   // passes don't cover it
-  else if (!compliant) { allowed = false; reason = "workout_noncompliance"; }
-  else if (weekend.exhausted) { allowed = false; reason = weekend.brushGateMet ? "weekend_time_used" : "weekend_brushing_short"; }
+  else if (checks?.locks.length) { allowed = false; reason = checks.locks[0].reason; }
+  else if (!checks && !comp.compliant) { allowed = false; reason = "workout_noncompliance"; }
+  else if (weekend.exhausted) { allowed = false; reason = "weekend_time_used"; }
 
   // Development recovery only: honored while DEV_RECOVERY=on on the server.
   const overrideActive = Boolean(devRecovery && override && override.until > now);
@@ -230,7 +258,8 @@ export function decide({ now, policyState, sessions, override, devRecovery, pass
     if (overrideActive) limits.push(Math.floor((override.until - now) / 1000));
     else {
       limits.push(night.secondsUntilStart);
-      limits.push(Math.floor((untilMs - now) / 1000));
+      if (!checks) limits.push(Math.floor((untilMs - now) / 1000));
+      if (checks?.nextChangeAt) limits.push(Math.floor((checks.nextChangeAt - now) / 1000));
       if (weekend.secondsLeft !== null) limits.push(weekend.secondsLeft);
     }
     leaseSeconds = Math.max(0, Math.min(...limits));
@@ -242,8 +271,9 @@ export function decide({ now, policyState, sessions, override, devRecovery, pass
     now: new Date(now).toISOString(),
     leaseSeconds,
     nightly: night,
-    compliance: { compliant, until: iso(untilMs), via },   // the workout rule, passes included
+    compliance: comp,                                      // the workout rule, passes included
     workout,                                               // real workouts only
+    checks,                                                // from Dec 7: the daily checks (lib/checks.js); null before
     brushing,                                              // the daily brushing rule (lib/brushing.js)
     passes: pass,                                          // raw (ms) — see summaryForApi
     weekend,                                               // the weekend pool (lib/weekend.js)

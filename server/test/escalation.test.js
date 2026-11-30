@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { escalate, vacationAlarm, PARTNER_AFTER_HOURS } from "../lib/escalation.js";
+import { escalate, PARTNER_AFTER_HOURS } from "../lib/escalation.js";
 import { trackInUse, HOUR, MIN } from "../lib/rules.js";
 
 const T = Date.parse("2026-10-05T12:00:00Z");
@@ -65,17 +65,4 @@ test("in-use while denied: first email to you, later ones to both", () => {
     st = r.state; if (r.sendAlert) to.push(r.to);
   }
   assert.deepEqual(to, ["me", "both", "both"]);
-});
-
-test("vacation shutdown alarm: quiet during and 12 h after, then re-armed once", () => {
-  const end = T + 5 * 24 * HOUR;
-  const macOff = T - HOUR;
-  assert.equal(vacationAlarm(null, { now: T + HOUR, vacationActive: true, lastVacationEnd: end, macLastAt: macOff }).action, "ping");
-  assert.equal(vacationAlarm(null, { now: end + 11 * HOUR, vacationActive: false, lastVacationEnd: end, macLastAt: macOff }).action, "ping");
-  const r = vacationAlarm(null, { now: end + 12 * HOUR, vacationActive: false, lastVacationEnd: end, macLastAt: macOff });
-  assert.equal(r.action, "rearm");
-  assert.equal(vacationAlarm(r.state, { now: end + 13 * HOUR, vacationActive: false, lastVacationEnd: end, macLastAt: macOff }).action, null);
-  // Mac came back after the vacation → nothing special
-  assert.equal(vacationAlarm(null, { now: end + 2 * HOUR, vacationActive: false, lastVacationEnd: end, macLastAt: end + HOUR }).action, null);
-  assert.equal(vacationAlarm(null, { now: T, vacationActive: false, lastVacationEnd: null, macLastAt: macOff }).action, null);
 });
