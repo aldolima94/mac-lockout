@@ -256,5 +256,57 @@ grep -q 'GET /ping/abc/start' "$W/hc.log" && ok "stop signal sent on SIGTERM" ||
 kill -0 $DPID 2>/dev/null && bad "daemon still running after SIGTERM" || ok "daemon exited"
 kill $HCPID 2>/dev/null
 
+echo "Waking after the lease ran out — wait for the server, once"
+# A fake date: "date +%s" adds the seconds in $FAKE/offset, so raising it looks like a sleep.
+echo 0 > "$FAKE/offset"
+cat > "$BIN/date" <<EOF
+#!/bin/bash
+[ "\$*" = "+%s" ] && { echo \$(( \$(/bin/date +%s) + \$(cat "$FAKE/offset") )); exit 0; }
+exec /bin/date "\$@"
+EOF
+chmod +x "$BIN/date"
+sleep_mac() { echo $(( $(cat "$FAKE/offset") + $1 )) > "$FAKE/offset"; }
+start_awake_daemon() {  # $1 server URL; an ALLOW with a 60 s lease, received just now
+  printf 'allowed=true\nreason=\nlease_seconds=60\nreceived_at=%s\n' "$(PATH="$BIN:$PATH" date +%s)" > "$BASE/state"
+  printf 'URL="%s"\nKEY="m"\n' "$1" > "$BASE/config"
+  echo enforce > "$BASE/mode"; newlog; : > "$FAKE/calls"; console randy
+  PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE MACLOCKOUT_TICK=1 MACLOCKOUT_POLL=600 MACLOCKOUT_GRACE=4 \
+    MACLOCKOUT_RELOGIN_GRACE=2 MACLOCKOUT_WAKE_WAIT=6 bash "$ROOT/mac/maclockoutd.sh" &
+  DPID=$!
+}
+# 1. No network after the wake: wait 6 s (awake), then the long grace, then logout.
+start_awake_daemon "http://127.0.0.1:1"
+expect "ALLOWED" "awake with a fresh ALLOW" 5
+newlog; sleep_mac 3600
+expect "woke up after the lease ran out" "wake after the lease ran out → waiting" 5
+sleep 3
+grep -q "logging out in" "$BASE/maclockout.log" && bad "countdown started while waiting" || ok "no countdown while waiting"
+grep -q "server problem" "$BASE/maclockout.log" && bad "failures logged while waiting" || ok "failures right after the wake not logged"
+expect "no answer from the server .*s after waking (http 000)" "gives up after the wait" 10
+expect "logging out in 4s" "then the long grace (time to save)" 5
+expect "logged out randy" "then logged out" 40
+# 2. Sleeping and waking again doesn't start a new wait.
+newlog; console randy; sleep_mac 3600
+expect "logging out in" "next wake: countdown right away" 10
+grep -q "woke up after the lease ran out" "$BASE/maclockout.log" && bad "a second wake started a new wait" || ok "no second wait"
+kill $DPID 2>/dev/null; wait $DPID 2>/dev/null
+# 3. The server answers during the wait: act on that answer.
+curl -s "$URL/api/admin?key=a&action=override&minutes=5" > /dev/null
+start_awake_daemon "http://127.0.0.1:1"
+expect "ALLOWED" "awake with a fresh ALLOW (2)" 5
+sleep_mac 3600
+expect "woke up after the lease ran out" "wake → waiting (2)" 5
+printf 'URL="%s"\nKEY="m"\n' "$URL" > "$BASE/config"   # Wi-Fi is back
+expect "server reachable (http 200)" "the server answers during the wait" 10
+sleep 8
+[ "$(cat "$FAKE/console")" = randy ] && ! grep -q "logging out in" "$BASE/maclockout.log" \
+  && ok "fresh ALLOW → nobody logged out" || { bad "logged out despite the ALLOW"; cat "$BASE/maclockout.log"; }
+curl -s "$URL/api/admin?key=a&action=clear-override" > /dev/null
+# 4. A short nap with the lease still good: no wait, nothing logged.
+newlog; sleep_mac 20; sleep 3
+grep -q "woke up\|server problem" "$BASE/maclockout.log" && bad "short nap logged something" || ok "short nap: nothing to wait for"
+kill $DPID 2>/dev/null; wait $DPID 2>/dev/null
+rm -f "$BIN/date"
+
 echo; echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]
