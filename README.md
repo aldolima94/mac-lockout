@@ -20,7 +20,7 @@ The server answers `GET /api/permission`. From **Mon Dec 7, 2026** (São Paulo; 
 
 Until Dec 6 the old rules run: 22:00 lockout, and a satisfactory workout (≥25 min, ≥5 min above 120 bpm) every 48 h (`workout_noncompliance`). That code is marked "until Dec 7" and can be deleted once Dec 7 has passed.
 
-The Mac daemon asks the server every 60 s. While the answer is no, whoever is logged in gets logged out, and logged out again after every new login. Nothing shuts the Mac down. An ALLOW is only good for its lease (≤15 min, and never past the moment the answer flips, like 20:00). If the daemon can't get a fresh ALLOW, it denies with `no_recent_allow`.
+The Mac daemon asks the server every 60 s. While the answer is no, whoever is logged in gets logged out, and logged out again after every new login. Nothing shuts the Mac down. An ALLOW is only good for its lease (≤15 min, and never past the moment the answer flips, like 20:00). If the daemon can't get a fresh ALLOW, it denies with `no_recent_allow`. The lease keeps running while the Mac sleeps, so after a sleep longer than the lease the Mac wakes with no ALLOW and Wi-Fi still joining (up to a minute on a new network or a phone hotspot). Then the daemon waits up to 90 s of awake time for the server before it starts the logout countdown, once per lost lease: closing and opening the lid again doesn't buy more time.
 
 **The 19:00 heads-up.** Between 19:00 and 20:00, if the evening check isn't met yet, the Mac shows a dialog once, e.g. "At 20:00 the Mac locks until you do a workout (30+ min) and brush your teeth (1 of 2 so far)."
 
@@ -480,7 +480,7 @@ Nothing is blocked until both halves are in. No new environment variables.
 ## Notes
 
 - Time zones: the nightly lockout, the daily checks and the weekend pool run on São Paulo time, which has no daylight saving time, so 20:00 is always 20:00 in Campinas. Passes, months and your emails still use New York time (`TIMEZONE` in `lib/time.js`).
-- Offline for more than 15 min logs you out (fail closed). Tune with `LEASE_MAX_SECONDS`.
+- Offline for more than 15 min logs you out (fail closed). Tune with `LEASE_MAX_SECONDS`. Right after a wake from a long sleep, it waits up to 90 s for the network first (`MACLOCKOUT_WAKE_WAIT` in the daemon).
 - Upstash budget: about 2 Redis commands per Mac check (once a minute), plus about 4 per scheduler run (every 5 min), plus one per minute of use (10:00–23:30 and weekends). That's at most ~170k a month against the free tier's 500k.
 - Vercel Hobby allows 12 functions per deployment. This uses 11 (one per file in `api/`).
 - Everything is free: Vercel Hobby, Upstash free, cron-job.org, Healthchecks Hobbyist (2 of 20 checks), and Gmail.

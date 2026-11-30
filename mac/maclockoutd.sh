@@ -10,6 +10,11 @@
 #
 # Fail closed: an ALLOW is only good for the lease the server attached to it
 # (≤ 15 min). No fresh ALLOW → denied, reason "no_recent_allow".
+# The lease keeps running while the Mac sleeps. When it ran out during a sleep,
+# the Mac wakes with no answer and Wi-Fi still joining (up to a minute on a new
+# network or a phone hotspot). Then the daemon asks every tick and waits up to
+# 90 s of awake time for an answer before it starts the logout countdown. Once
+# per lost lease: waking it again doesn't buy more time, only a fresh answer does.
 #
 # Mode (file $BASE/mode): "dryrun" only reports "YOU WOULD BE LOCKED OUT";
 # "enforce" logs you out. Missing/unknown → dryrun.
@@ -49,6 +54,9 @@ DENY_POLL_SECONDS=10                   # …and this often while a logout is pen
 GRACE_SECONDS=${MACLOCKOUT_GRACE:-60}  # allowed → denied while you're using it: time to save
 RELOGIN_GRACE_SECONDS=${MACLOCKOUT_RELOGIN_GRACE:-10}  # logged in while denied: time to read why
 REPORT_EVERY=300                       # dry run: repeat the report this often
+WAKE_GAP_SECONDS=30                    # this long between two ticks = the Mac was asleep
+WAKE_SETTLE_SECONDS=30                 # just woke: ask every tick, don't log failures
+WAKE_WAIT_SECONDS=${MACLOCKOUT_WAKE_WAIT:-90}  # lease ran out asleep: awake time to wait for an answer
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
 isnum() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
@@ -89,7 +97,8 @@ idle_seconds() {
 }
 
 # ---- server ------------------------------------------------------------------
-last_fetch=0; last_http=""
+last_fetch=0; last_http=""; last_code=""; fetch_ok=0
+woke_at=0; hold=0; held_for=0   # see "After a wake" in the main loop
 fetch() {
   local tmp code present=0 idle=0
   # "At the Mac" = logged in at the console with a screen on.
@@ -97,8 +106,9 @@ fetch() {
   tmp=$(mktemp "$BASE/.resp.XXXXXX") || return 1
   code=$(curl -s -m 10 -H "Authorization: Bearer $KEY" -o "$tmp" -w '%{http_code}' \
     "$URL/api/permission?format=text&user_present=$present&idle_seconds=$idle&mode=$MODE")
-  last_fetch=$(date +%s)
+  last_fetch=$(date +%s); last_code=${code:-none}; fetch_ok=0
   if [ "$code" = 200 ] && grep -qE '^allowed=(true|false)$' "$tmp"; then
+    fetch_ok=1
     { grep -E '^[a-z_]+=' "$tmp"; echo "received_at=$last_fetch"; } > "$STATE.tmp"
     chmod 644 "$STATE.tmp"; mv -f "$STATE.tmp" "$STATE"
     # Older servers don't send the list: keep the last one.
@@ -112,10 +122,13 @@ fetch() {
       sed -n 's/^allowed_browsers=//p' "$tmp" | head -n 1 > "$BROWSERS.tmp"; chmod 644 "$BROWSERS.tmp"; mv -f "$BROWSERS.tmp" "$BROWSERS"
     fi
     [ "$last_http" != 200 ] && log "server reachable (http 200)"
+    last_http=200
+  elif [ "$hold" = 1 ] || [ $((last_fetch - woke_at)) -lt "$WAKE_SETTLE_SECONDS" ]; then
+    :   # just woke: Wi-Fi is usually still joining. Not worth a line (the next tick asks again).
   else
-    [ "$last_http" != "$code" ] && log "server problem: http ${code:-none} — keeping last answer until its lease runs out"
+    [ "$last_http" != "$last_code" ] && log "server problem: http $last_code — keeping last answer until its lease runs out"
+    last_http=$last_code
   fi
-  last_http=$code
   rm -f "$tmp"
 }
 field() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -n 1; }
@@ -309,18 +322,50 @@ mkdir -p "$BASE"; touch "$LOG"; chmod 644 "$LOG"
 load_conf
 log "started (pid $$, mode $MODE)"
 prev_allowed=""; prev_key=""; logout_at=0; logout_user=""; last_report=0
+prev_tick=$(date +%s)
 
 while true; do
   load_conf
   [ -f "$LOG" ] && [ "$(wc -l < "$LOG")" -gt 5000 ] && { tail -n 2000 "$LOG" > "$LOG.tmp"; mv -f "$LOG.tmp" "$LOG"; }
   now=$(date +%s)
   u=$(console_user) || u=""
+
+  # After a wake. The daemon doesn't run while the Mac sleeps, so a long gap
+  # since the last tick means it just woke. If the ALLOW's lease ran out during
+  # that sleep (it was still good at the last tick), hold the logout countdown
+  # until the server answers or WAKE_WAIT_SECONDS of awake time pass. Only time
+  # awake counts, and a later wake doesn't start a new wait: the lease ran out
+  # once. The lease itself is never extended.
+  gap=$((now - prev_tick)); prev_tick=$now
+  if [ "$gap" -ge "$WAKE_GAP_SECONDS" ]; then
+    woke_at=$now; fetch_ok=0   # an answer from before the sleep doesn't count
+    received=$(field received_at); lease=$(field lease_seconds)
+    isnum "$received" || received=0
+    isnum "$lease" || lease=0
+    lease_end=$((received + lease))
+    if [ "$(field allowed)" = true ] && [ "$lease_end" -gt $((now - gap)) ] && [ "$lease_end" -le "$now" ]; then
+      hold=1; held_for=0
+      log "woke up after the lease ran out — waiting up to ${WAKE_WAIT_SECONDS}s for the server before locking"
+    fi
+  elif [ "$hold" = 1 ] && [ "$gap" -gt 0 ]; then
+    held_for=$((held_for + gap))
+  fi
   evaluate
 
-  # Ask the server on schedule — and right away before acting against someone at the screen.
+  # Ask the server on schedule — and right away before acting against someone at the screen,
+  # and every tick right after a wake while there's no answer yet.
   if [ $((now - last_fetch)) -ge "$POLL_SECONDS" ] || [ "$now" -lt "$last_fetch" ] ||
-     { [ "$ALLOWED" = 0 ] && [ -n "$u" ] && [ "$MODE" = enforce ] && [ $((now - last_fetch)) -ge "$DENY_POLL_SECONDS" ]; }; then
+     { [ "$ALLOWED" = 0 ] && [ -n "$u" ] && [ "$MODE" = enforce ] && [ $((now - last_fetch)) -ge "$DENY_POLL_SECONDS" ]; } ||
+     { [ "$fetch_ok" = 0 ] && { [ "$hold" = 1 ] || [ $((now - woke_at)) -lt "$WAKE_SETTLE_SECONDS" ]; } && [ $((now - last_fetch)) -ge "$TICK" ]; }; then
     fetch "$u"; evaluate
+  fi
+  if [ "$hold" = 1 ]; then
+    if [ "$fetch_ok" = 1 ]; then hold=0   # the server answered: act on that
+    elif [ "$held_for" -ge "$WAKE_WAIT_SECONDS" ]; then
+      hold=0
+      log "no answer from the server ${held_for}s after waking (http $last_code) — locking as usual"
+      last_http=$last_code
+    fi
   fi
   apply_blocks
   close_other_browsers
@@ -335,6 +380,8 @@ while true; do
   if [ "$ALLOWED" = 1 ]; then
     [ "$logout_at" -gt 0 ] && log "allowed again — pending logout cancelled"
     logout_at=0
+  elif [ "$hold" = 1 ] && [ "$REASON" = no_recent_allow ]; then
+    logout_at=0   # just woke after the lease ran out: waiting for the server (see "After a wake")
   elif [ -n "$u" ]; then
     if [ "$MODE" = dryrun ]; then
       if [ "$key" != "$prev_key" ] || [ $((now - last_report)) -ge "$REPORT_EVERY" ]; then
@@ -356,6 +403,9 @@ while true; do
     logout_at=0
   fi
 
-  prev_allowed=$ALLOWED; prev_key=$key
+  # While waiting after a wake, remember the ALLOW from before the sleep, so a
+  # logout that follows still gets the long grace (time to save), not the short one.
+  [ "$hold" = 1 ] || prev_allowed=$ALLOWED
+  prev_key=$key
   sleep "$TICK" & wait $!     # (so SIGTERM is handled right away)
 done
