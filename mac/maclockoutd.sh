@@ -204,12 +204,28 @@ apply_chrome() {  # $1 domains, $2 adult filter (true or anything else)
   return 0
 }
 
+# macOS caches preference files (cfprefsd), and a policy file written straight
+# to disk isn't always seen: on Nov 30 2026 a restarted Chrome still showed the
+# new keys as "Not set" until Reload policies. macOS also deletes the file at
+# logout and login, and the daemon puts it back. So after every change, restart
+# cfprefsd (launchd starts it again on demand), then touch the file so Chrome's
+# watcher reloads its policies from the fresh copy.
+refresh_prefs() {
+  killall cfprefsd 2>/dev/null
+  sleep 1
+  touch "$CHROME_POLICY" 2>/dev/null
+  log "preferences cache refreshed (Chrome reloads its policies)"
+}
+
 apply_blocks() {
   local sites adult
   sites=$(blocked_sites)
   adult=$(cat "$ADULT" 2>/dev/null | tr -d '[:space:]')
   apply_hosts "$sites" && log "hosts file: blocking ${sites:-nothing}"
-  apply_chrome "$sites" "$adult" && log "Chrome policy: blocking ${sites:-nothing}; adult filter ${adult:-off}"
+  if apply_chrome "$sites" "$adult"; then
+    log "Chrome policy: blocking ${sites:-nothing}; adult filter ${adult:-off}"
+    refresh_prefs
+  fi
   return 0
 }
 

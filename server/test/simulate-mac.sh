@@ -85,11 +85,14 @@ grep -q '^127.0.0.1.localhost$' "$MACLOCKOUT_HOSTS" && ok "hosts file keeps its 
   && ok "Chrome DNS forced through the family resolver" || bad "Chrome secure DNS"
 [ "$(plutil -extract ForceGoogleSafeSearch raw -o - "$MACLOCKOUT_CHROME_POLICY")" = true ] && ok "SafeSearch forced" || bad "ForceGoogleSafeSearch"
 grep -q 'killall -HUP mDNSResponder' "$FAKE/calls" && ok "DNS cache flushed" || bad "DNS cache not flushed"
+grep -q '^killall cfprefsd$' "$FAKE/calls" && ok "preferences cache refreshed after the Chrome policy changed" || bad "cfprefsd not restarted"
+grep -q "preferences cache refreshed" "$BASE/maclockout.log" && ok "refresh logged" || bad "refresh not logged"
 newlog
 sed -i '' '/x.com/d' "$MACLOCKOUT_HOSTS"; rm -f "$MACLOCKOUT_CHROME_POLICY"
 expect "hosts file: blocking x.com" "hosts edit undone"
 expect "Chrome policy: blocking x.com" "deleted Chrome policy put back"
 sleep 3; [ "$(grep -c 'blocking' "$BASE/maclockout.log")" = 2 ] && ok "no rewrites once in place" || { bad "keeps rewriting"; cat "$BASE/maclockout.log"; }
+[ "$(grep -c 'preferences cache refreshed' "$BASE/maclockout.log")" = 1 ] && ok "cache refreshed once per change, not every tick" || bad "cache refreshed too often"
 [ "$(grep -c '^# >>> maclockout' "$MACLOCKOUT_HOSTS")" = 1 ] && ok "one block in the hosts file" || bad "duplicate hosts block"
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "^Blocked sites:    x.com twitter.com" \
   && ok "maclockout status lists the blocked sites" || bad "maclockout status blocked sites"
