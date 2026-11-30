@@ -90,3 +90,8 @@ export const fmtPT = (ts, tz = "America/Sao_Paulo") => new Date(ts).toLocaleStri
   timeZone: tz, weekday: "short", day: "numeric", month: "short",
   hour: "2-digit", minute: "2-digit",
 });
+
+// "Tue 07:12" in São Paulo (the daily checks' times).
+export const fmtSP = ts => new Date(ts).toLocaleString("en-US", {
+  timeZone: SP_TZ, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});

@@ -4,7 +4,7 @@
 // Re-sending the same days is fine: sessions starting within a minute of each other are the same one.
 // Add ?format=text (or "format": "text" in the body) for a short plain answer with your weekend time.
 
-import { decide } from "../lib/rules.js";
+import { decide, inputsFrom } from "../lib/rules.js";
 import { mergeBrushes, BRUSH } from "../lib/brushing.js";
 import { weekendText } from "../lib/weekend.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, devRecovery } from "../lib/store.js";
@@ -29,7 +29,7 @@ export default async function handler(req, res) {
   await redis().set(K.brushes, brushes);
   await redis().set(K.phoneLast, now);
 
-  const d = decide({ now, policyState: st.policyState, sessions: st.sessions, override: st.override, devRecovery: devRecovery(), passes: st.passes, brushes, usage: st.usage, reading: st.reading });
+  const d = decide(inputsFrom(st, { now, devRecovery: devRecovery(), brushes }));
   const counted = found.filter(b => Date.parse(b.end) - Date.parse(b.start) >= BRUSH.minMinutes * 60_000).length;
   await logEvent({ type: "brush-post", received: found.length, longEnough: counted, weekendTotalMin: d.weekend.totalMin });
 

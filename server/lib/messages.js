@@ -6,58 +6,58 @@ import { fmtNY, fmtPT, HOUR } from "./time.js";
 import { CONFIRM_WINDOW_MIN, lapseAt } from "./passes.js";
 import { PARTNER_REPEAT_HOURS } from "./escalation.js";
 import { RULE, minDurationFor } from "./rules.js";
+import { V4_FROM, WORKOUT } from "./checks.js";
 
 const hours = ms => Math.max(0, Math.floor(ms / HOUR));
 const when = t => (t ? fmtNY(t) : "none on record");
 const quando = (t, tz) => (t ? fmtPT(t, tz) : "nenhum registrado");
-const viaEN = { workout: "a qualifying workout", day_pass: "a day pass", vacation: "a vacation pass" };
+const viaEN = { workout: "a qualifying workout", day_pass: "a day pass" };
 const viaPT = {
   workout: "fez um treino válido",
-  day_pass: "ativou um passe de 1 dia (ele tem poucos por mês)",
-  vacation: "está de férias (passe de férias)",
+  day_pass: "usou um passe de 1 dia (ele tem poucos por mês)",
 };
-const motivoPT = r => (r === "nightly_lockout"
-  ? "é horário noturno, quando o Mac fica bloqueado sem exceções"
-  : r === "weekend_time_used"
-  ? "ele já usou todo o tempo de Mac do fim de semana"
-  : r === "not_brushed_today"
-  ? "ele ainda não escovou os dentes hoje, e o Mac só desbloqueia depois disso"
-  : r === "weekend_brushing_short"
-  ? "ele não escovou os dentes 5 vezes de segunda a sexta, então não tem tempo de Mac no fim de semana"
-  : "ele está sem treino em dia");
+const MOTIVOS_PT = {
+  nightly_lockout: "é horário noturno, quando o Mac fica bloqueado sem exceções",
+  weekend_time_used: "ele já usou todo o tempo de Mac do fim de semana",
+  not_brushed_today: "ele ainda não escovou os dentes hoje, e o Mac só desbloqueia depois disso",
+  evening_brush_missing: "ele ainda não escovou os dentes pela segunda vez hoje, e depois das 20h o Mac só desbloqueia com isso",
+  weight_not_logged: "é sexta-feira e ele ainda não registrou o peso",
+  reading_short: "ele ainda não leu 1 hora nesta semana, e o fim de semana só desbloqueia com isso",
+  workout_due: "ele ainda não treinou hoje",
+  cardio_due: "ele ainda não fez o treino aeróbico de hoje",
+  weekend_cardio_due: "ele ainda não fez o treino aeróbico do fim de semana",
+};
+const motivoPT = r => MOTIVOS_PT[r] || "ele está sem treino em dia";
+const v4 = now => now >= V4_FROM;
+const workoutEN = `a workout (${WORKOUT.minMinutes}+ min; cardio when it's due: ${WORKOUT.cardioElevatedMinutes}+ of them above ${RULE.elevatedBpm} bpm)`;
 const sign = "\n\n— Mac Lockout (e-mail automático)";
 
-// ── day / vacation passes (you only) ─────────────────────────────────────────
+// ── day passes (you only) ────────────────────────────────────────────────────
 
-export const dayAsk = (p, base, policy) => ({
+export const dayAsk = (p, base, policy, now = Date.now()) => ({
   subject: "Mac Lockout: are you sure you want a day pass?",
   text:
     `You asked for a day pass ${fmtNY(p.requestedAt)}.\nReason: ${p.reason}\n\n` +
     `Are you sure? Open this link to confirm (or cancel):\n${base}/api/confirm?t=${p.token}\n\n` +
     `The link works for ${CONFIRM_WINDOW_MIN / 60} hours (until ${fmtNY(lapseAt(p))}). ` +
-    `The pass activates ${policy.dayPassActivateMinutes} minutes after you confirm and lasts ${policy.dayPassHours} h. ` +
+    (v4(now)
+      ? `The pass activates ${policy.dayPassActivateMinutes} minutes after you confirm and counts as one workout (cardio included). `
+      : `The pass activates ${policy.dayPassActivateMinutes} minutes after you confirm and lasts ${policy.dayPassHours} h. `) +
     `If you don't confirm, nothing is spent. A workout before it activates cancels it.`,
 });
 
 export function notice(n) {
   const p = n.pass;
   switch (n.type) {
-    case "day-active": return { subject: `Mac Lockout: day pass active until ${fmtNY(p.endsAt)}`,
-      text: `Your day pass is active from ${fmtNY(p.activatesAt)} until ${fmtNY(p.endsAt)}. It covers the workout rule only; the nightly lockout still applies.\nAfter it ends you need a real workout before any other pass.` };
+    case "day-active": return p.endsAt > p.activatesAt
+      ? { subject: `Mac Lockout: day pass active until ${fmtNY(p.endsAt)}`,
+          text: `Your day pass is active from ${fmtNY(p.activatesAt)} until ${fmtNY(p.endsAt)}. It covers the workout rule only; the nightly lockout still applies.\nAfter it ends you need a real workout before any other pass.` }
+      : { subject: "Mac Lockout: day pass used: it counts as one workout",
+          text: `Your day pass counted as one workout (cardio included) at ${fmtNY(p.activatesAt)}. It covers that workout only: brushing, the Friday weigh-in, reading and the nightly lockout still apply.\nYou need a real workout before any other pass.` };
     case "day-lapsed": return { subject: "Mac Lockout: day pass request lapsed (not spent)",
       text: `You didn't confirm the day pass you asked for ${fmtNY(p.requestedAt)}, so it was never used and isn't spent.` };
     case "day-cancelled-workout": return { subject: "Mac Lockout: workout received, day pass cancelled (not spent)",
       text: `A workout arrived before your day pass activated, so the pass was cancelled. It isn't spent.` };
-    case "day-cancelled-vacation": return { subject: "Mac Lockout: vacation started, day pass cancelled (not spent)",
-      text: `Your vacation started before your day pass activated, so the pass was cancelled. It isn't spent.` };
-    case "vacation-started": return { subject: `Mac Lockout: vacation pass active until ${fmtNY(p.endsAt)}`,
-      text: `Your vacation pass started ${fmtNY(p.startedAt)} and covers the workout rule until ${fmtNY(p.endsAt)}. The nightly lockout still applies. Shutting the Mac down won't set off the alarm until 12 h after it ends.` };
-    case "vacation-waiting": return { subject: "Mac Lockout: your vacation can't start yet: do a workout",
-      text: `Your vacation was due to start ${fmtNY(p.start)}, but no pass can follow another pass without a workout in between (your last pass started ${fmtNY(n.view.needsWorkoutAfter)}).\nDo a qualifying workout and the vacation starts right away. It still ends ${fmtNY(n.view.endsAt)}.` };
-    case "vacation-blocked": return { subject: "Mac Lockout: your vacation can't start",
-      text: `Your vacation was due to start ${fmtNY(p.start)}, but: ${n.view.blockedBy}\nIt doesn't count toward any limit. Cancel or move it.` };
-    case "vacation-missed": return { subject: "Mac Lockout: vacation never started (not counted)",
-      text: `Your vacation scheduled for ${fmtNY(p.start)} never started, so it doesn't count toward any limit.` };
     default: return { subject: `Mac Lockout: ${n.type}`, text: JSON.stringify(n) };
   }
 }
@@ -67,8 +67,10 @@ export function notice(n) {
 export const warning = ({ now, since, partnerAt, partnerName, dayLeft, passNeedsWorkoutAfter }) => ({
   subject: "Mac Lockout: you're out of workout compliance",
   text:
-    `Your workout compliance ran out ${when(since)}. The Mac stays locked until you do a qualifying workout ` +
-    `(≥${minDurationFor(now)} min with ≥${RULE.minElevatedMin} min above ${RULE.elevatedBpm} bpm)` +
+    (v4(now)
+      ? `A workout was due ${when(since)} and hasn't been done. The Mac stays locked until you do ${workoutEN}`
+      : `Your workout compliance ran out ${when(since)}. The Mac stays locked until you do a qualifying workout ` +
+        `(≥${minDurationFor(now)} min with ≥${RULE.minElevatedMin} min above ${RULE.elevatedBpm} bpm)`) +
     (passNeedsWorkoutAfter ? ` (no pass is possible until you've worked out: your last pass started ${fmtNY(passNeedsWorkoutAfter)}).\n\n` : ` or a day pass activates.\n\n`) +
     `If nothing changes, ${partnerName} gets an email ${fmtNY(partnerAt)}, and every ${PARTNER_REPEAT_HOURS} h after that until you're back in compliance.\n` +
     `Day passes left this month: ${dayLeft}. Requesting one holds the emails while it's pending (once per stretch); it doesn't reset the clock.`,
@@ -84,7 +86,9 @@ export const partnerAlert = ({ since, now, partner, lastWorkout, windowHours }) 
     subject: "Randy está sem treinar",
     text:
       `Oi ${partner.name},\n\n` +
-      `Este é um aviso automático do compromisso que o Randy fez com você: treinar pelo menos a cada ${windowHours} horas.\n\n` +
+      (v4(now)
+        ? `Este é um aviso automático do compromisso que o Randy fez com você: treinar todo dia útil (segunda a sexta), e no fim de semana se não tiver perdido peso.\n\n`
+        : `Este é um aviso automático do compromisso que o Randy fez com você: treinar pelo menos a cada ${windowHours} horas.\n\n`) +
       `Ele está sem treino em dia desde ${quando(since, partner.tz)} (há ${hours(now - since)} horas).\n` +
       `Último treino válido: ${quando(lastWorkout, partner.tz)}.\n\n` +
       `O que fazer: mande uma mensagem para ele e cobre. Você não precisa fazer nada técnico.\n\n` +

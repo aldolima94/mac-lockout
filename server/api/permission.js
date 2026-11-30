@@ -4,12 +4,12 @@
 // Query from the daemon:  user_present=1|0   idle_seconds=N   mode=dryrun|enforce   format=text
 // ?now=<ISO time> pretends it's another time (ADMIN_KEY + DEV_RECOVERY=on only; nothing is recorded).
 
-import { decide, trackInUse } from "../lib/rules.js";
+import { decide, inputsFrom, trackInUse } from "../lib/rules.js";
 import { trackUsage } from "../lib/usage.js";
 import { summaryForApi } from "../lib/passes.js";
 import { inUse as inUseMail } from "../lib/messages.js";
 import { iso } from "../lib/time.js";
-import { BLOCKED_SITES, ALLOWED_BROWSERS } from "../lib/sites.js";
+import { BLOCKED_SITES, ALLOWED_BROWSERS, ADULT_FILTER } from "../lib/sites.js";
 import { redis, K, hasKey, deny, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
 
 export default async function handler(req, res) {
@@ -24,7 +24,7 @@ export default async function handler(req, res) {
   }
 
   const st = await loadState();
-  const inputs = { now, policyState: st.policyState, sessions: st.sessions, override: st.override, devRecovery: devRecovery(), passes: st.passes, brushes: st.brushes, usage: st.usage, reading: st.reading };
+  const inputs = inputsFrom(st, { now, devRecovery: devRecovery() });
   let d = decide(inputs);
 
   if (isMac) {
@@ -86,7 +86,7 @@ export default async function handler(req, res) {
 // Flat key=value lines for the Mac daemon (no JSON parser needed in bash).
 function toText(d) {
   const v = x => (x === null || x === undefined ? "" : String(x).replace(/[\r\n]/g, " "));
-  const day = d.passes.day, vac = d.passes.vacation;
+  const day = d.passes.day, c = d.checks;
   return [
     ["allowed", d.allowed],
     ["reason", d.reason],
@@ -94,22 +94,40 @@ function toText(d) {
     ["server_time", d.now],
     ["night_active", d.nightly.active],
     ["night_window", d.nightly.window],
+    ["rules", c ? "daily" : "48h"],
     ["compliant", d.compliance.compliant],
     ["compliant_via", d.compliance.via],
     ["compliant_until", d.compliance.until],
     ["last_satisfactory_workout", d.workout.lastSatisfactoryWorkout],
-    ["workout_window_hours", d.workout.windowHours],
+    ["workout_window_hours", c ? "" : d.workout.windowHours],
+    // From Dec 7 2026: the daily checks (lib/checks.js).
+    ["today_check_at", c?.today?.checkAt],
+    ["today_needs_cardio", c?.today?.needsCardio],
+    ["today_workout_at", c?.today?.paid?.at],
+    ["today_workout_via", c?.today?.paid?.via],
+    ["today_workout_cardio", c?.today?.paid?.cardio],
+    ["due_since", c?.open?.since],
+    ["due_cardio", c?.open?.needsCardio],
+    ["due_until", c?.open?.payableUntil],
+    ["last_cardio", c?.lastCardio],
+    ["brushes_today", c?.evening.count],
+    ["brushes_needed", c?.evening.needed],
+    ["weigh_in_needed", c?.weighIn.needed],
+    ["weight_today", c?.weighIn.kg],
+    ["weekend_workout", !c?.weekend ? "" : c.weekend.weight.exempt ? "exempt" : c.weekend.done ? "done" : "due"],
+    ["weight_friday", c?.weekend?.weight.friday],
+    ["weight_last_friday", c?.weekend?.weight.lastFriday],
+    ["weight_goal_kg", d.policy.weightGoalKg],
+    ["reading_week_minutes", c?.readingGate?.minutes],
+    ["reading_needed_minutes", c?.readingGate?.needed],
+    // A heads-up the Mac shows once (19:00–20:00 when the evening check isn't met yet).
+    ["notice", c?.notice],
     ["day_passes_left", day.leftThisMonth],
     ["day_passes_per_month", day.perMonth],
     ["day_pass", day.current?.status ?? "none"],
     ["day_pass_lapses_at", day.current?.lapsesAt],
     ["day_pass_activates_at", day.current?.activatesAt],
     ["day_pass_ends_at", day.current?.endsAt],
-    ["vacations_left_year", vac.leftThisYear],
-    ["vacations_per_year", vac.perYear],
-    ["vacation", vac.current?.status ?? "none"],
-    ["vacation_start", vac.current?.startAt ?? vac.current?.start],
-    ["vacation_ends_at", vac.current?.endsAt],
     ["next_pass_needs_workout_after", d.passes.nextPassNeedsWorkoutAfter],
     ["brush_daily", d.brushing.active],
     ["brush_daily_from", d.brushing.from],
@@ -122,12 +140,12 @@ function toText(d) {
     ["weekend_earned_minutes", d.weekend.earnedMin],
     ["weekend_used_minutes", d.weekend.usedMin],
     ["weekend_left_minutes", d.weekend.leftMin],
-    ["weekend_brushes", d.weekend.weekdayBrushes],
-    ["weekend_brush_gate", d.weekend.brushGate],
     ["dev_override", d.devOverride.active],
     ["dev_override_until", d.devOverride.until],
     // Always blocked on the Mac, whatever the answer above (lib/sites.js).
     ["blocked_sites", BLOCKED_SITES.join(" ")],
+    // Chrome's adult-site filter and family DNS.
+    ["adult_filter", ADULT_FILTER],
     // Any other browser is quit on sight.
     ["allowed_browsers", ALLOWED_BROWSERS.join(" ")],
   ].map(([k, x]) => `${k}=${v(x)}`).join("\n") + "\n";

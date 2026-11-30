@@ -20,6 +20,12 @@
 #   Chrome      a managed policy (URLBlocklist): the domain and all its
 #               subdomains, in every window, incognito included.
 #   hosts file  the domain and its www point nowhere, for Safari and any other browser.
+# Adult sites (adult_filter=true): the same Chrome policy file turns on Chrome's
+# adult-site filter (SafeSitesFilterBehavior), forces Google SafeSearch, and sends
+# all of Chrome's DNS through Cloudflare's family resolver, which refuses adult
+# domains (DnsOverHttpsMode "secure": no fallback to the normal DNS).
+# Notices: a heads-up from the server (notice=…, 19:00–20:00 when the evening
+# check isn't met yet) is shown once in a dialog.
 # And every other browser is quit on sight: any running app that registers for
 # http/https links, or is a known browser, unless the server lists its bundle ID
 # (allowed_browsers=…). That covers browsers installed later, Tor and VPN browsers.
@@ -32,6 +38,8 @@ STATE=$BASE/state          # last server answer (world-readable, no secrets)
 LOG=$BASE/maclockout.log
 SITES=$BASE/blocked_sites  # last list of blocked sites from the server
 BROWSERS=$BASE/allowed_browsers  # last list of allowed browsers (bundle IDs) from the server
+ADULT=$BASE/adult_filter   # "true" while the server asks for the adult-site filter
+FAMILY_DOH="https://family.cloudflare-dns.com/dns-query"
 HOSTS=${MACLOCKOUT_HOSTS:-/etc/hosts}
 CHROME_POLICY=${MACLOCKOUT_CHROME_POLICY:-"/Library/Managed Preferences/com.google.Chrome.plist"}
 
@@ -96,6 +104,9 @@ fetch() {
     # Older servers don't send the list: keep the last one.
     if grep -q '^blocked_sites=' "$tmp"; then
       sed -n 's/^blocked_sites=//p' "$tmp" | head -n 1 > "$SITES.tmp"; chmod 644 "$SITES.tmp"; mv -f "$SITES.tmp" "$SITES"
+    fi
+    if grep -q '^adult_filter=' "$tmp"; then
+      sed -n 's/^adult_filter=//p' "$tmp" | head -n 1 > "$ADULT.tmp"; chmod 644 "$ADULT.tmp"; mv -f "$ADULT.tmp" "$ADULT"
     fi
     if grep -q '^allowed_browsers=' "$tmp"; then
       sed -n 's/^allowed_browsers=//p' "$tmp" | head -n 1 > "$BROWSERS.tmp"; chmod 644 "$BROWSERS.tmp"; mv -f "$BROWSERS.tmp" "$BROWSERS"
@@ -163,34 +174,58 @@ apply_hosts() {   # $1 domains
 }
 
 # Returns 0 if it changed Chrome's policy file.
-apply_chrome() {  # $1 domains
-  local want have d tmp
-  if [ -z "$1" ]; then
+apply_chrome() {  # $1 domains, $2 adult filter (true or anything else)
+  local d tmp
+  if [ -z "$1" ] && [ "$2" != true ]; then
     [ -e "$CHROME_POLICY" ] || return 1
     rm -f "$CHROME_POLICY"; return 0
   fi
-  want="["; for d in $1; do want="$want\"$d\","; done; want="${want%,}]"
-  have=$(plutil -extract URLBlocklist json -o - "$CHROME_POLICY" 2>/dev/null)
-  [ "$want" = "$have" ] && return 1
   mkdir -p "$(dirname "$CHROME_POLICY")"
   tmp="$CHROME_POLICY.maclockout.tmp"
   {
     echo '<?xml version="1.0" encoding="UTF-8"?>'
     echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
-    echo '<plist version="1.0"><dict><key>URLBlocklist</key><array>'
-    for d in $1; do echo "<string>$d</string>"; done
-    echo '</array></dict></plist>'
+    echo '<plist version="1.0"><dict>'
+    if [ -n "$1" ]; then
+      echo '<key>URLBlocklist</key><array>'
+      for d in $1; do echo "<string>$d</string>"; done
+      echo '</array>'
+    fi
+    if [ "$2" = true ]; then
+      echo '<key>SafeSitesFilterBehavior</key><integer>1</integer>'
+      echo '<key>ForceGoogleSafeSearch</key><true/>'
+      echo '<key>DnsOverHttpsMode</key><string>secure</string>'
+      echo "<key>DnsOverHttpsTemplates</key><string>$FAMILY_DOH</string>"
+    fi
+    echo '</dict></plist>'
   } > "$tmp"
+  if cmp -s "$tmp" "$CHROME_POLICY"; then rm -f "$tmp"; return 1; fi
   chmod 644 "$tmp"; mv -f "$tmp" "$CHROME_POLICY"
   return 0
 }
 
 apply_blocks() {
-  local sites
+  local sites adult
   sites=$(blocked_sites)
+  adult=$(cat "$ADULT" 2>/dev/null | tr -d '[:space:]')
   apply_hosts "$sites" && log "hosts file: blocking ${sites:-nothing}"
-  apply_chrome "$sites" && log "Chrome policy: blocking ${sites:-nothing}"
+  apply_chrome "$sites" "$adult" && log "Chrome policy: blocking ${sites:-nothing}; adult filter ${adult:-off}"
   return 0
+}
+
+# ---- notices -----------------------------------------------------------------
+# The server's heads-up (notice=…), shown once per text. Only plain characters
+# get through to the dialog.
+LAST_NOTICE=""
+show_notice() {   # $1 user
+  local n
+  n=$(field notice | tr -cd 'A-Za-z0-9 .,:;()+/-')
+  if [ -z "$n" ]; then LAST_NOTICE=""; return 0; fi
+  [ "$n" = "$LAST_NOTICE" ] && return 0
+  [ -n "$1" ] || return 0
+  LAST_NOTICE=$n
+  log "notice: $n"
+  tell_user "$1" "$n"
 }
 
 # ---- other browsers ----------------------------------------------------------
@@ -289,6 +324,7 @@ while true; do
   fi
   apply_blocks
   close_other_browsers
+  [ "$ALLOWED" = 1 ] && show_notice "$u"
 
   key="$ALLOWED:$REASON:$MODE"
   if [ "$key" != "$prev_key" ]; then

@@ -2,7 +2,7 @@
 # maclockout — look at (and, with sudo, steer) the Mac Lockout daemon.
 #
 #   maclockout                    same as status
-#   maclockout status             allowed or not, why, workout compliance, passes, blocked sites (last answer, ≤60 s old)
+#   maclockout status             allowed or not, why, today's checks, passes, blocked sites (last answer, ≤60 s old)
 #   sudo maclockout check         ask the server right now and print its full answer
 #   maclockout log [n]            last n daemon log lines (default 30)
 #   sudo maclockout mode          show the mode
@@ -41,11 +41,14 @@ status() {
   fi
   echo "Mode:             $(mode)"
   echo
-  local via
-  case "$(field compliant_via)" in day_pass) via=" (day pass)" ;; vacation) via=" (vacation pass)" ;; *) via="" ;; esac
-  echo "Workout:          $([ "$(field compliant)" = true ] && echo "compliant$via" || echo NOT compliant) (window $(field workout_window_hours) h)"
-  echo "  compliant until $(local_time "$(field compliant_until)")"
-  echo "  last workout    $(local_time "$(field last_satisfactory_workout)")"
+  if [ "$(field rules)" = daily ]; then checks
+  else
+    local via
+    case "$(field compliant_via)" in day_pass) via=" (day pass)" ;; *) via="" ;; esac
+    echo "Workout:          $([ "$(field compliant)" = true ] && echo "compliant$via" || echo NOT compliant) (window $(field workout_window_hours) h)"
+    echo "  compliant until $(local_time "$(field compliant_until)")"
+    echo "  last workout    $(local_time "$(field last_satisfactory_workout)")"
+  fi
   brushing
   passes
   weekend
@@ -58,24 +61,46 @@ status() {
 
 passes() {
   [ -n "$(field day_passes_left)" ] || return 0     # older server: no passes
-  local d v
+  local d
   case "$(field day_pass)" in
     requested) d="requested: confirm from the email before $(local_time "$(field day_pass_lapses_at)")" ;;
     confirmed) d="confirmed: activates $(local_time "$(field day_pass_activates_at)")" ;;
     active)    d="ACTIVE until $(local_time "$(field day_pass_ends_at)")" ;;
     *)         d="none in progress" ;;
   esac
-  case "$(field vacation)" in
-    scheduled) v="scheduled $(local_time "$(field vacation_start)") → $(local_time "$(field vacation_ends_at)")" ;;
-    active)    v="ACTIVE until $(local_time "$(field vacation_ends_at)")" ;;
-    waiting)   v="due, waiting for a workout (ends $(local_time "$(field vacation_ends_at)"))" ;;
-    blocked)   v="can't start (limits): cancel or move it" ;;
-    *)         v="none scheduled" ;;
-  esac
-  echo "Passes (workout rule only):"
-  echo "  day passes    $(field day_passes_left) of $(field day_passes_per_month) left this month; $d"
-  echo "  vacations     $(field vacations_left_year) of $(field vacations_per_year) left this year; $v"
+  echo "Day passes:       $(field day_passes_left) of $(field day_passes_per_month) left this month; $d"
   [ -n "$(field next_pass_needs_workout_after)" ] && echo "  next pass needs a workout after $(local_time "$(field next_pass_needs_workout_after)")"
+  return 0
+}
+
+# From Dec 7 2026: today's workout, the weekend workout, the Friday weigh-in,
+# the reading gate and the evening brushes.
+checks() {
+  local w
+  if [ -n "$(field due_since)" ]; then
+    w="a workout"; [ "$(field due_cardio)" = true ] && w="a cardio workout"
+    echo "Workout:          DUE since $(local_time "$(field due_since)"): $w (locked until it's done)"
+  fi
+  if [ -n "$(field today_check_at)" ]; then
+    if [ -n "$(field today_workout_at)" ]; then
+      w=workout; [ "$(field today_workout_cardio)" = true ] && w=cardio; [ "$(field today_workout_via)" = day_pass ] && w="day pass"
+      echo "Today's workout:  done $(local_time "$(field today_workout_at)") ($w)"
+    else
+      w="any workout, 30+ min"; [ "$(field today_needs_cardio)" = true ] && w="cardio: 30+ min, 10+ above 120 bpm"
+      echo "Today's workout:  not yet ($w) by $(local_time "$(field today_check_at)")"
+    fi
+  fi
+  case "$(field weekend_workout)" in
+    exempt) echo "Weekend workout:  not needed (Friday $(field weight_friday) kg; last Friday $(field weight_last_friday) kg; goal $(field weight_goal_kg) kg)" ;;
+    done)   echo "Weekend workout:  done" ;;
+    due)    echo "Weekend workout:  DUE: a cardio workout (Friday $(field weight_friday) kg; last Friday $(field weight_last_friday) kg)" ;;
+  esac
+  if [ "$(field weigh_in_needed)" = true ]; then
+    [ -n "$(field weight_today)" ] && echo "Weigh-in today:   $(field weight_today) kg" || echo "Weigh-in today:   NOT yet: locked until today's weight reaches the server"
+  fi
+  [ -n "$(field reading_week_minutes)" ] && echo "Reading (week):   $(hm "$(field reading_week_minutes)") of $(hm "$(field reading_needed_minutes)") needed for the weekend"
+  [ -n "$(field brushes_today)" ] && echo "Brushes today:    $(field brushes_today) of $(field brushes_needed) by 20:00"
+  [ -n "$(field last_cardio)" ] && echo "  last cardio     $(local_time "$(field last_cardio)")"
   return 0
 }
 
@@ -88,21 +113,20 @@ weekend() {
   elif [ "$(field weekend_now)" = true ]; then
     echo "Weekend time:     $(hm "$(field weekend_left_minutes)") left (used $(hm "$(field weekend_used_minutes)") of $(hm "$(field weekend_total_minutes)"))"
   else echo "Weekend time:     $(hm "$(field weekend_total_minutes)") banked for the weekend of $(field weekend)"; fi
-  [ "$(field weekend_brush_gate)" = 0 ] || [ "$(field weekend_brushes)" -ge "$(field weekend_brush_gate)" ] 2>/dev/null ||
-    echo "  brushing        $(field weekend_brushes) of $(field weekend_brush_gate) Mon–Fri: no weekend time until $(field weekend_brush_gate)"
   return 0
 }
 
 brushing() {
   [ -n "$(field brush_daily)" ] || return 0         # older server: no daily brushing rule
-  if [ "$(field brush_daily)" != true ]; then echo "Brushing:         a brush every day unlocks the Mac from $(local_time "$(field brush_daily_from)")"
-  elif [ "$(field brushed_today)" = true ]; then echo "Brushing today:   done ($(local_time "$(field first_brush_today)"))"
-  else echo "Brushing today:   NOT yet: locked until a brush reaches the server (run the Brushing Shortcut)"; fi
+  if [ "$(field brush_daily)" != true ]; then echo "Morning brush:    a brush every day unlocks the Mac from $(local_time "$(field brush_daily_from)")"
+  elif [ "$(field brushed_today)" = true ]; then echo "Morning brush:    done ($(local_time "$(field first_brush_today)"))"
+  else echo "Morning brush:    NOT yet: locked until a brush reaches the server (run the Brushing Shortcut)"; fi
 }
 
 blocks() {
   local s; s=$(cat "$SITES" 2>/dev/null); [ -n "$s" ] || return 0
   echo "Blocked sites:    $s"
+  [ "$(field adult_filter)" = true ] && echo "Adult sites:      blocked in Chrome (filter + family DNS)"
   grep -q '^# >>> maclockout blocked sites' "$HOSTS" 2>/dev/null || echo "  hosts file      NOT in place (the daemon puts it back within 5 s)"
   [ -f "$CHROME_POLICY" ] || echo "  Chrome policy   NOT in place (the daemon puts it back within 5 s)"
   return 0

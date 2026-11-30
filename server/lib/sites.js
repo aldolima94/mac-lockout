@@ -14,6 +14,14 @@ export const BLOCKED_SITES = [
   "uber.com", "ubereats.com",        // Uber (iFood orders inside it)
 ];
 
+// Adult sites, in Chrome (incognito too): the daemon adds Chrome's own adult-site
+// filter (SafeSitesFilterBehavior), forces Google SafeSearch, and sends all of
+// Chrome's DNS through Cloudflare's family resolver (family.cloudflare-dns.com),
+// which refuses adult domains (DnsOverHttpsMode "secure"; mac/maclockoutd.sh).
+// Safari is covered by Screen Time ("Limit Adult Websites", set on the partner's
+// side). Sent as adult_filter=true.
+export const ADULT_FILTER = true;
+
 // The only apps that may run on the Mac while registered as a web browser (they
 // open http/https links). The daemon quits any other browser as soon as it
 // starts: one installed later, Tor, Opera's VPN, Chrome Canary. Bundle IDs.

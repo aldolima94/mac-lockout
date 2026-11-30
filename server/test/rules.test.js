@@ -124,7 +124,26 @@ test("in-use safeguard: alert after 5 minutes of use while denied, then every 30
 });
 
 test("baseline values are what Randy specified", () => {
-  assert.equal(BASELINE.workoutWindowHours.value, 48);
-  assert.equal(BASELINE.nightStartHourSP.value, 22);
+  assert.equal(BASELINE.workoutWindowHours.value, 48);       // until Dec 7 2026
+  assert.equal(BASELINE.nightStartHourSP.value, 22);         // until Dec 7 2026
+  assert.equal(BASELINE.nightStartMinuteSP.value, 23 * 60 + 30);
   assert.equal(BASELINE.nightEndHourSP.value, 6);
+  assert.equal(BASELINE.weightGoalKg.value, 85);
+  assert.equal(BASELINE.dayPassesMonthly.value, 4);
+  for (const k of ["vacationDays", "vacationsPerYear", "vacationGapDays", "vacationNoticeHours", "dayPassesPerMonth"]) assert.equal(BASELINE[k], undefined, k);
+});
+
+test("from Dec 7 2026 the nightly lockout starts at 23:30 São Paulo", () => {
+  assert.equal(nightly(sp("23:59", "2026-12-06"), base).active, true);     // Sunday night: still 22:00
+  assert.equal(nightly(sp("06:00", "2026-12-07"), base).active, false);
+  assert.equal(nightly(sp("23:29", "2026-12-07"), base).active, false);
+  assert.equal(nightly(sp("23:30", "2026-12-07"), base).active, true);
+  assert.equal(nightly(sp("05:59", "2026-12-08"), base).active, true);
+  assert.equal(nightly(sp("23:00", "2026-12-07"), base).secondsUntilStart, 1800);
+  assert.equal(nightly(sp("23:30", "2026-12-07"), base).window, "23:30–06:00 America/Sao_Paulo");
+  // 23:30 is later than the old baseline; earlier is stricter and allowed; later is refused.
+  assert.equal(applyChange(null, "nightStartMinuteSP", 23 * 60, 0).kind, "stricter");
+  assert.match(applyChange(null, "nightStartMinuteSP", 23 * 60 + 45, 0).error, /baseline/);
+  assert.match(applyChange(null, "weightGoalKg", 90, 0).error, /baseline/);
+  assert.equal(applyChange(null, "weightGoalKg", 80, 0).kind, "stricter");
 });

@@ -1,7 +1,7 @@
 // /api/policy — view (USER_KEY or ADMIN_KEY) or change (ADMIN_KEY only) the restrictions.
 //
 //   GET  /api/policy                                   current values, baselines, pending loosenings
-//   GET  /api/policy?set=workoutWindowHours&value=36   (or POST {set, value}) — ADMIN_KEY
+//   GET  /api/policy?set=weightGoalKg&value=80         (or POST {set, value}) — ADMIN_KEY
 //
 // Stricter → immediate. Looser (toward the baseline) → takes effect after 72 h.
 // Past the baseline → refused.

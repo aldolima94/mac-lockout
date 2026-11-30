@@ -2,7 +2,7 @@
 // Same body as Workout Gate v2, so the Shortcut only needs a new URL (and key).
 // Key: PHONE_KEY.  Body: { "samples_csv": "2026-09-30T18:44:05-03:00,103\n..." }  or  { "samples": [{t, bpm}] }
 
-import { detectSessions, mergeSessions, decide } from "../lib/rules.js";
+import { detectSessions, mergeSessions, decide, inputsFrom } from "../lib/rules.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, devRecovery } from "../lib/store.js";
 
 function parseCsv(text) {
@@ -21,14 +21,14 @@ export default async function handler(req, res) {
   const now = Date.now();
 
   const st = await loadState();
-  const before = decide({ now, policyState: st.policyState, sessions: st.sessions, override: st.override, devRecovery: devRecovery(), passes: st.passes, brushes: st.brushes, usage: st.usage, reading: st.reading });
+  const before = decide(inputsFrom(st, { now, devRecovery: devRecovery() }));
 
   const found = detectSessions(samples);
   const sessions = mergeSessions(st.sessions, found, now);
   await redis().set(K.sessions, sessions);
   await redis().set(K.phoneLast, now);
 
-  const after = decide({ now, policyState: st.policyState, sessions, override: st.override, devRecovery: devRecovery(), passes: st.passes, brushes: st.brushes, usage: st.usage, reading: st.reading });
+  const after = decide(inputsFrom(st, { now, devRecovery: devRecovery(), sessions }));
   await logEvent({
     type: "workout-post", samples: samples.length, sessionsFound: found,
     compliantBefore: before.compliance.compliant, compliantAfter: after.compliance.compliant,

@@ -1,6 +1,6 @@
 // End-to-end through the real handlers: in-memory Redis, captured emails and
-// Healthchecks pings, and a fake clock. Walks the whole day-pass chain,
-// escalation to the partner, a vacation, and the in-use emails.
+// Healthchecks pings, and a fake clock. Walks the whole day-pass chain (under the
+// 48 h rule, before Dec 7 2026), escalation to the partner, and the in-use emails.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -45,8 +45,8 @@ test("keys: user key reads and requests passes; only the admin key changes rules
   assert.equal((await call("pass", { key: "u" })).status, 200);
   assert.equal((await call("permission", { key: "u" })).status, 200);
   assert.equal((await call("events", { key: "u" })).status, 200);
-  assert.equal((await call("policy", { key: "u", query: { set: "dayPassesPerMonth", value: "1" } })).status, 403);
-  assert.equal((await call("policy", { key: "a", query: { set: "dayPassesPerMonth", value: "1" } })).body.kind, "stricter");
+  assert.equal((await call("policy", { key: "u", query: { set: "dayPassesMonthly", value: "1" } })).status, 403);
+  assert.equal((await call("policy", { key: "a", query: { set: "dayPassesMonthly", value: "1" } })).body.kind, "stricter");
   assert.equal((await call("admin", { key: "u", query: { action: "test-email" } })).status, 401);
   assert.equal((await call("tick", { key: "u" })).status, 401);
   const i = emails.length;
@@ -74,7 +74,7 @@ test("the whole story", async () => {
   r = await call("pass", { key: "u", query: { action: "day", reason: "flu", format: "text" } });
   assert.equal(r.status, 200);
   assert.match(r.body, /The pass will unlock in about 1 hour/);
-  assert.match(r.body, /Day passes: 1 of 2 left this month — requested/);
+  assert.match(r.body, /Day passes: 3 of 4 left this month — requested/);
 
   // 30 min later: "are you sure?" email with a link.
   i = emails.length;
@@ -101,7 +101,9 @@ test("the whole story", async () => {
   assert.match(p, /^allowed=true$/m);
   assert.match(p, /^compliant_via=day_pass$/m);
   assert.match(p, /^day_pass=active$/m);
-  assert.match(p, /^day_passes_left=1$/m);
+  assert.match(p, /^day_passes_left=3$/m);
+  assert.match(p, /^adult_filter=true$/m);
+  assert.doesNotMatch(p, /^vacation/m);
   assert.match(p, /^blocked_sites=x\.com twitter\.com ifood\.com\.br .*uber\.com/m);
   assert.match(p, /^allowed_browsers=com\.google\.Chrome com\.apple\.Safari/m);
   assert.deepEqual(mailsSince(i), [`me: Mac Lockout: day pass active until ${new Date(confirmedAt + 30 * MIN + 24 * HOUR).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} NY`]);
@@ -140,26 +142,8 @@ test("the whole story", async () => {
     "partner: O Randy voltou a cumprir o combinado",
   ]);
 
-  // Vacation: scheduled from the phone; during it the Mac's shutdown alarm stays quiet.
-  const start = new Date(Date.now() + 2 * 24 * HOUR).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  r = await call("pass", { key: "u", query: { action: "vacation", start: "tomorrow", format: "text" } });
-  assert.equal(r.status, 400);
-  r = await call("pass", { key: "u", query: { action: "vacation", start, format: "text" } });
-  assert.match(r.body, /Vacation scheduled/);
-  assert.match(r.body, /Vacation: 4 of 4 left this year; scheduled/);
-  await call("permission", { key: "m", query: { user_present: "0" } });   // Mac seen once, then shut down
-  clock.set(nyLocalToUtc(...start.split("-").map(Number), 12, 0) + 2 * 24 * HOUR);   // day 3, workout window over
-  pings.length = 0; i = emails.length;
-  await ticks(10 * MIN);
-  assert.ok(mailsSince(i).some(s => /vacation pass active/.test(s)), mailsSince(i).join("; "));
-  assert.ok(pings.includes("http://hc.test/mac"), "vacation keeps the Mac check green");
-  assert.equal((await call("permission", { key: "u" })).body.compliance.via, "vacation");
-  // …5 days later it ends; 12 h after that, the alarm is re-armed once.
-  clock.set(nyLocalToUtc(...start.split("-").map(Number)) + 5 * 24 * HOUR + 11 * HOUR);
-  pings.length = 0;
-  await ticks(2 * HOUR);
-  assert.equal(pings.filter(u => u === "http://hc.test/mac/start").length, 1);
-  assert.ok(pings.indexOf("http://hc.test/mac") < pings.indexOf("http://hc.test/mac/start"));
+  // Vacation passes are gone.
+  assert.equal((await call("pass", { key: "u", query: { action: "vacation", start: "2026-12-20" } })).status, 400);
 
   // Mac in use while denied: first email to me, later ones to both.
   i = emails.length;
@@ -202,7 +186,7 @@ test("a lapsed request doesn't buy time; cancel works from the email page", asyn
   const r = await call("confirm", { method: "POST", body: { t: token, do: "cancel" } });
   assert.match(r.body, /Day pass cancelled/);
   const s = await call("pass", { key: "u" });
-  assert.equal(s.body.passes.day.leftThisMonth, 2);
+  assert.equal(s.body.passes.day.leftThisMonth, 4);
   assert.equal(s.body.passes.day.current, null);
 });
 
