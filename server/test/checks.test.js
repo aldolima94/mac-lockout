@@ -87,24 +87,23 @@ test("a workout after 20:00 counts for the next weekday when tonight was already
   assert.equal(why(`${TUE} 20:00`, { sessions: [cardio(`${MON} 07:00`), lift(`${MON} 09:00`)] }), "workout_due");
 });
 
-test("a missed night locks the next morning; the morning workout pays it and today needs its own", () => {
-  assert.equal(why(`${TUE} 07:45`), "cardio_due");                     // Monday's cardio, still due
-  const sessions = [cardio(`${TUE} 07:50`)];
-  let d = D(`${TUE} 07:55`, { sessions });
-  assert.equal(d.allowed, true);
-  assert.equal(d.checks.today.paid, null);                             // the 07:00 run went to Monday
-  assert.equal(d.checks.today.needsCardio, false);                     // Monday ended up with cardio
-  assert.equal(why(`${TUE} 20:00`, { sessions }), "workout_due");
+test("a missed night can be paid until midnight, then it's dropped: never two workouts on one day", () => {
+  assert.equal(why(`${MON} 23:00`), "cardio_due");
+  assert.equal(why(`${TUE} 07:45`), "allowed");                        // Monday is gone
+  const d = D(`${TUE} 12:00`, { sessions: [cardio(`${TUE} 07:50`)] });
+  assert.equal(d.checks.open, null);
+  assert.equal(d.checks.today.paid.at, iso(`${TUE} 07:50`));            // the morning run is Tuesday's own
+  assert.equal(why(`${TUE} 20:00`, { sessions: [cardio(`${TUE} 07:50`)] }), "allowed");
+  assert.equal(why(`${TUE} 20:00`), "cardio_due");
 });
 
-test("a missed night is dropped at the next 20:00 check (the lockout was its cost)", () => {
-  const d = D(`${WED} 08:00`);                                         // nothing Monday or Tuesday
-  assert.equal(d.reason, "cardio_due");
-  assert.equal(d.checks.open.day, TUE);
-  // One cardio pays Tuesday; Monday is gone. Wednesday still needs its own by 20:00.
-  const sessions = [cardio(`${WED} 08:30`)];
-  assert.equal(why(`${WED} 09:00`, { sessions }), "allowed");
-  assert.equal(why(`${WED} 20:00`, { sessions }), "workout_due");
+test("the partner's clock keeps running over missed days until a workout, a pass or a skip", () => {
+  const e = (now, o) => D(now, o).checks.escalation;
+  assert.equal(e(`${MON} 19:00`).compliant, true);
+  assert.deepEqual([e(`${MON} 20:00`).compliant, e(`${MON} 20:00`).since], [false, iso(`${MON} 20:00`)]);
+  assert.equal(e(`${TUE} 07:00`).since, iso(`${MON} 20:00`));           // unlocked, still counted
+  assert.equal(e(`${WED} 09:00`).since, iso(`${MON} 20:00`));           // two in a row: from the first
+  assert.equal(e(`${WED} 09:00`, { sessions: [lift(`${WED} 08:00`)] }).compliant, true);
 });
 
 test("cardio every other weekday: M/W/F cardio, Tu/Th lifting never locks", () => {
@@ -154,15 +153,14 @@ test("weekend: a cardio from Saturday 00:00, unless Friday's weight is under 85 
   assert.equal(D(`${SAT} 03:00`, { sessions: week, weights: heavy }).compliance.compliant, true);
 });
 
-test("a missed Friday + no weight loss: one Saturday cardio covers both", () => {
+test("a missed Friday doesn't carry into the weekend; no weight loss still needs a cardio", () => {
   const sessions = [...MON_WED, cardio(`${THU} 07:00`)];
   const weights = [weight(`${PREV_FRI} 07:00`, 95), weight(`${FRI} 07:00`, 96)];
-  assert.equal(why(`${SAT} 08:00`, { sessions, weights }), "workout_due");               // Friday's, carried
+  assert.equal(why(`${FRI} 21:00`, { sessions, weights }), "workout_due");
+  assert.equal(why(`${SAT} 08:00`, { sessions, weights }), "weekend_cardio_due");
   assert.equal(why(`${SAT} 09:00`, { sessions: [...sessions, cardio(`${SAT} 08:30`)], weights }), "allowed");
-  // With the weight down, any workout pays Friday.
-  assert.equal(why(`${SAT} 09:00`, { sessions: [...sessions, lift(`${SAT} 08:30`)] }), "allowed");
-  // Still unpaid on Monday morning.
-  assert.equal(why(`${MON2} 08:00`, { sessions }), "workout_due");
+  assert.equal(why(`${SAT} 09:00`, { sessions }), "allowed");           // weight down: nothing owed
+  assert.equal(why(`${MON2} 08:00`, { sessions }), "allowed");
 });
 
 test("reading gate: 1 h of Books since Monday 00:00, the weekend included", () => {

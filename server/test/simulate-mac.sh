@@ -54,8 +54,19 @@ console() { echo "$1" > "$FAKE/console"; }
 newlog() { : > "$BASE/maclockout.log"; }
 
 # ── server ──
-( cd "$ROOT/server" && PORT=$PORT MAC_KEY=m PHONE_KEY=p USER_KEY=u ADMIN_KEY=a CRON_KEY=c DEV_RECOVERY=on exec node test/local-server.js > "$W/server.log" 2>&1 ) &
+( cd "$ROOT/server" && PORT=$PORT MAC_KEY=m PHONE_KEY=p USER_KEY=u ADMIN_KEY=a CRON_KEY=c DEV_RECOVERY=on PARTNER_EMAIL=friend@example.com PARTNER_NAME=Zé exec node test/local-server.js > "$W/server.log" 2>&1 ) &
 SPID=$!; sleep 1.5
+server_clock() {  # moves the server's clock, so the results don't depend on when this runs
+  local now mins
+  now=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^server_time=//p')
+  mins=$(node -e "console.log(Math.floor((Date.parse('$1') - Date.parse('$now')) / 60000))")
+  curl -s "$URL/__test/advance?minutes=$mins" > /dev/null
+}
+at() { node -e "console.log(Date.parse('$1') / 1000)"; }
+# A Monday evening after the 20:00 check: brushed twice, no workout yet.
+server_clock 2026-12-14T20:30:00-03:00
+curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" \
+  -d '{"brushes_csv":"2026-12-14T07:00:00-03:00,2026-12-14T07:02:10-03:00,Oral-B\n2026-12-14T19:00:00-03:00,2026-12-14T19:02:10-03:00,Oral-B"}' > /dev/null
 
 printf 'URL="%s"\nKEY="m"\n' "$URL" > "$BASE/config"
 echo dryrun > "$BASE/mode"
@@ -169,6 +180,18 @@ grep -q "Day passes:       3 of 4 left this month; requested: confirm from the e
   && ok "maclockout status shows the pending day pass" || { bad "maclockout status passes"; cat "$W/status.txt"; }
 curl -s "$URL/api/pass?key=u&action=cancel-day" > /dev/null
 
+echo "A skip — asked, approved by the partner, then refused"
+ST() { PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status; }
+stwait() { local i; for i in $(seq 1 15); do ST | grep -q "$1" && return 0; sleep 1; done; return 1; }
+curl -s "$URL/api/pass?key=u&action=skip&reason=flu" > /dev/null
+stwait "^Asked partner:    waiting for an answer (skip)" && ok "maclockout status shows the request" || { bad "pending skip"; ST; }
+T=$(curl -s "$URL/__test/emails" | grep -o 'confirm?t=[A-Za-z0-9_-]*' | tail -n 1 | sed 's/.*=//')
+newlog; curl -s -X POST "$URL/api/confirm" -d "t=$T&do=approve-today" > /dev/null
+expect "ALLOWED" "approved → ALLOWED"
+stwait "^Skip:             approved until" && ok "maclockout status shows the skip" || { bad "approved skip"; ST; }
+newlog; curl -s -X POST "$URL/api/confirm" -d "t=$T&do=refuse" > /dev/null
+expect "DENIED: $REASON" "refused afterwards → DENIED again"
+
 echo "Recovery check — dev override flips to ALLOWED, clearing it flips back"
 curl -s "$URL/api/admin?key=a&action=override&minutes=5" > /dev/null; newlog
 expect "ALLOWED" "override → ALLOWED"
@@ -185,13 +208,14 @@ expect "logged out randy" "logging back in → logged out again" 40
 
 echo "Step 4/5 — workout"
 newlog
+export END=$(at 2026-12-14T20:25:00-03:00)
 R=$(bash "$ROOT/tools/send-test-workout.sh" "$URL" p weak)
 echo "$R" | grep -q '"pass": false' && ok "weak workout doesn't qualify" || bad "weak workout: $R"
 R=$(bash "$ROOT/tools/send-test-workout.sh" "$URL" p)
 echo "$R" | grep -q '"pass": true' && ok "good workout qualifies" || bad "good workout: $R"
-# Today's brush (the Mac waits for one each day from Nov 16; on a weekend it also earns 30 min).
-S=$(date -u -v-5M +%Y-%m-%dT%H:%M:%SZ); E=$(date -u -v-2M +%Y-%m-%dT%H:%M:%SZ)
-R=$(curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" -d "{\"brushes_csv\":\"$S,$E\"}")
+# Re-sending today's morning brush: the same one.
+S=2026-12-14T07:00:00-03:00; E=2026-12-14T07:02:10-03:00
+R=$(curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" -d "{\"brushes_csv\":\"$S,$E,Oral-B\"}")
 echo "$R" | grep -q '"longEnough": 1' && ok "today's brush recorded" || bad "brush: $R"
 if [ "$NIGHT" = true ]; then
   echo "  (night in New York — skipping the ALLOW checks)"
@@ -210,14 +234,12 @@ fi
 echo "Daily checks — the 19:00 heads-up (server clock moved to Tue Dec 8 19:30 São Paulo)"
 echo dryrun > "$BASE/mode"
 waitlog "DENIED: .* (mode dryrun)" 30   # let the last step's logout finish
-NOW=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^server_time=//p')
-MINS=$(node -e "console.log(Math.floor((Date.parse('2026-12-08T19:30:00-03:00') - Date.parse('$NOW')) / 60000))")
-curl -s "$URL/__test/advance?minutes=$MINS" > /dev/null
+server_clock 2026-12-08T19:30:00-03:00
 # Monday's cardio (35 min at 130 bpm, ending Mon 10:00) and Tuesday's morning brush.
-BODY=$(node -e "const e=Date.parse('2026-12-07T10:00:00-03:00'),o=[];for(let t=e-35*60000;t<=e;t+=30000)o.push(new Date(t).toISOString()+',130');console.log(JSON.stringify({samples_csv:o.join('\\n')}))")
+BODY=$(node -e "const e=Date.parse('2026-12-07T10:00:00-03:00'),o=[];for(let t=e-35*60000;t<=e;t+=30000)o.push(new Date(t).toISOString()+',130,Randy\u2019s Apple Watch');console.log(JSON.stringify({samples_csv:o.join('\\n')}))")
 curl -s -X POST "$URL/api/workout" -H "Authorization: Bearer p" -H "Content-Type: application/json" -d "$BODY" | grep -q '"cardio": true' && ok "Monday's cardio recorded" || bad "workout post"
 curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" \
-  -d '{"brushes":[{"start":"2026-12-08T08:00:00-03:00","end":"2026-12-08T08:02:30-03:00"}]}' > /dev/null
+  -d '{"brushes":[{"start":"2026-12-08T08:00:00-03:00","end":"2026-12-08T08:02:30-03:00","source":"Oral-B"}]}' > /dev/null
 newlog; : > "$FAKE/calls"; console randy
 expect "notice: At 20:00 the Mac locks until you do a workout (30+ min) and brush your teeth (1 of 2 so far)." "heads-up shown on the Mac"
 grep -q "At 20:00 the Mac locks" "$FAKE/calls" && ok "shown in a dialog" || bad "no dialog"

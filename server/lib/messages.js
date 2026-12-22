@@ -11,10 +11,12 @@ import { V4_FROM, WORKOUT } from "./checks.js";
 const hours = ms => Math.max(0, Math.floor(ms / HOUR));
 const when = t => (t ? fmtNY(t) : "none on record");
 const quando = (t, tz) => (t ? fmtPT(t, tz) : "nenhum registrado");
-const viaEN = { workout: "a qualifying workout", day_pass: "a day pass" };
+const viaEN = { workout: "a qualifying workout", day_pass: "a day pass", credit: "a workout your partner credited", skip: "a skip your partner approved" };
 const viaPT = {
   workout: "fez um treino válido",
   day_pass: "usou um passe de 1 dia (ele tem poucos por mês)",
+  credit: "teve um treino contado por você",
+  skip: "teve uma liberação aprovada por você",
 };
 const MOTIVOS_PT = {
   nightly_lockout: "é horário noturno, quando o Mac fica bloqueado sem exceções",
@@ -68,7 +70,7 @@ export const warning = ({ now, since, partnerAt, partnerName, dayLeft, passNeeds
   subject: "Mac Lockout: you're out of workout compliance",
   text:
     (v4(now)
-      ? `A workout was due ${when(since)} and hasn't been done. The Mac stays locked until you do ${workoutEN}`
+      ? `A workout was due ${when(since)} and you haven't done one since. Do ${workoutEN}`
       : `Your workout compliance ran out ${when(since)}. The Mac stays locked until you do a qualifying workout ` +
         `(≥${minDurationFor(now)} min with ≥${RULE.minElevatedMin} min above ${RULE.elevatedBpm} bpm)`) +
     (passNeedsWorkoutAfter ? ` (no pass is possible until you've worked out: your last pass started ${fmtNY(passNeedsWorkoutAfter)}).\n\n` : ` or a day pass activates.\n\n`) +
@@ -122,6 +124,70 @@ export const inUse = ({ reason, minutes, since, mode, lastWorkout, partner }) =>
     text: `Oi ${partner.name},\n\nO Mac do Randy está sendo usado há ${minutes} minutos num momento em que deveria estar bloqueado ` +
       `(${motivoPT(reason)}), desde ${fmtPT(since, partner.tz)}.\n\n` +
       `Isso pode significar que o bloqueio foi desligado ou contornado. Vale perguntar a ele o que aconteceu.` + sign,
+  },
+});
+
+// ── skips and credits (lib/skips.js) ─────────────────────────────────────────
+
+export const TIPO_PT = { cardio: "um treino aeróbico", lift: "um treino de musculação", any: "um treino" };
+const TYPE_EN = { cardio: "cardio workout", lift: "lift", any: "workout" };
+
+export const skipRequest = (r, link, partner) => ({
+  subject: r.kind === "skip" ? "O Randy pede uma liberação do Mac" : "O Randy pede para contar um treino",
+  text: `Oi ${partner.name},\n\n` +
+    (r.kind === "skip"
+      ? `O Randy pede para usar o Mac sem cumprir as regras de hoje (o horário de dormir continua valendo).`
+      : `O Randy diz que fez ${TIPO_PT[r.type]} que não foi registrado, e pede para contar.`) +
+    `\n\nMotivo dele: ${r.reason}\n\nAbra este link para aprovar ou recusar:\n${link}\n\n` +
+    `Sem resposta em 24 horas, o pedido expira e nada muda.` + sign,
+});
+
+export function skipAnswered(r, { approved, wasApproved, link, partner }) {
+  const skip = r.kind === "skip", what = skip ? "skip" : TYPE_EN[r.type];
+  return {
+    me: approved
+      ? { subject: `Mac Lockout: ${skip ? `skip approved until ${fmtNY(r.until)}` : `your ${what} was credited`}`,
+          text: `${partner.name} approved it. ${skip ? "Everything but the nightly lockout is off until then." : "It counts as one workout."}\nReason you gave: ${r.reason}\n\n${partner.name} can still refuse it, and that's final.` }
+      : { subject: `Mac Lockout: ${partner.name} refused your ${skip ? "skip" : "workout credit"}`,
+          text: `${wasApproved ? "It had been approved; the refusal ends it now." : "Nothing changes: the rules apply."}\nReason you gave: ${r.reason}` },
+    partner: approved
+      ? { subject: skip ? "Liberação do Mac aprovada" : "Treino do Randy contado",
+          text: `Oi ${partner.name},\n\n${skip ? `A liberação do Mac do Randy foi aprovada e vale até ${fmtPT(r.until, partner.tz)}.` : `${TIPO_PT[r.type][0].toUpperCase()}${TIPO_PT[r.type].slice(1)} do Randy foi contado.`}\n` +
+            `Motivo dele: ${r.reason}\n\nNão foi você, ou mudou de ideia? Recuse aqui, e a recusa vale na hora:\n${link}` + sign }
+      : { subject: "Pedido do Randy recusado",
+          text: `Oi ${partner.name},\n\n${wasApproved ? "A aprovação foi cancelada" : "O pedido foi recusado"}. As regras continuam valendo para o Randy. Você não precisa fazer mais nada.` + sign },
+  };
+}
+
+// ── data that didn't come from the Watch or the toothbrush (lib/sources.js) ──
+
+export function flagged(f, partner) {
+  const heart = f.kind === "heart", from = f.source || "unknown";
+  return {
+    me: {
+      subject: `Mac Lockout: ${heart ? "a workout" : "a brush"} that didn't count (${partner.name} has been told)`,
+      text: `${heart ? `${f.count} heart-rate readings` : "A toothbrushing session"} from ${fmtNY(f.start)} came from "${from}", not from ${heart ? "your Apple Watch" : "Oral-B"}, so ${heart ? "they don't" : "it doesn't"} count.\n\n` +
+        `If ${heart ? "a real workout" : "a real brush"} didn't register, ${heart ? 'ask for a credit instead ("my workout didn\'t register")' : "keep the Oral-B app open for 2 minutes while you brush"}.`,
+    },
+    partner: {
+      subject: heart ? "Randy: um treino que não veio do relógio" : "Randy: uma escovação que não veio da escova",
+      text: `Oi ${partner.name},\n\n` +
+        (heart ? `O Mac Lockout recebeu batimentos de ${quando(f.start, partner.tz)} que pareciam um treino, mas não vieram do Apple Watch do Randy (origem: "${from}").`
+          : `O Mac Lockout recebeu uma escovação de ${quando(f.start, partner.tz)} que não veio da escova do Randy (origem: "${from}").`) +
+        ` ${heart ? "Eles não contaram" : "Ela não contou"}.\n\nPode ter sido digitado à mão. Ele pediu para você ser avisado nesses casos. Vale perguntar a ele.` + sign,
+    },
+  };
+}
+
+export const manyBackups = (w, partner) => ({
+  me: {
+    subject: `Mac Lockout: ${w.count} brushes this week without an Oral-B session (${partner.name} has been told)`,
+    text: `In the week of ${w.week}, ${w.count} brushes counted only because the Oral-B app was open. The sessions themselves never reached Apple Health.`,
+  },
+  partner: {
+    subject: "Randy: escovações sem registro da escova",
+    text: `Oi ${partner.name},\n\nNa semana de ${w.week.split("-").reverse().join("/")}, ${w.count} escovações do Randy contaram só porque o aplicativo da escova estava aberto; a escova não registrou nada. ` +
+      `Pode ser uma falha de sincronização, ou ele pode não ter escovado. Vale perguntar.` + sign,
   },
 });
 

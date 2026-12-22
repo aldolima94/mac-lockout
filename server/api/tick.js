@@ -2,11 +2,13 @@
 // Key: CRON_KEY (Authorization: Bearer … or ?key=…).
 //
 // Each run:
+//   0. Hevy: fetches your lifts (lib/hevy.js), if HEVY_API_KEY is set;
 //   1. passes: writes down outcomes (activated, lapsed, cancelled by a workout), sends
 //      the "are you sure?" email 30 min after a day-pass request, and tells you about
 //      anything that changed;
 //   2. escalation: warning to you, then emails to you + your partner (lib/escalation.js);
-//   3. pings CRON_HEALTHCHECK_URL — "/fail" if anything went wrong, including any
+//   3. tells you both when too many brushes this week were only the app-open backup;
+//   4. pings CRON_HEALTHCHECK_URL — "/fail" if anything went wrong, including any
 //      email that failed to send since the last run. If this endpoint stops being
 //      called, that check goes down and Healthchecks alerts whoever owns it.
 // Always answers 200 (so the scheduler doesn't disable the job); problems go to Healthchecks.
@@ -15,7 +17,10 @@ import { decide, inputsFrom, effectivePolicy, workoutEndsFor } from "../lib/rule
 import { settlePasses, asksDue, dayRequests } from "../lib/passes.js";
 import { escalate, partnerFirstAt, WARN_AFTER_HOURS, WARN_AFTER_HOURS_DAILY } from "../lib/escalation.js";
 import { V4_FROM } from "../lib/checks.js";
-import { dayAsk, notice, warning, partnerAlert, backOnTrack } from "../lib/messages.js";
+import { syncHevy, hevyAlarm } from "../lib/hevy.js";
+import { workoutsOf } from "../lib/lifts.js";
+import { backupWeeks } from "../lib/brushing.js";
+import { dayAsk, notice, warning, partnerAlert, backOnTrack, manyBackups } from "../lib/messages.js";
 import { redis, K, hasKey, deny, loadState, logEvent, withLock, appUrl, mailMe, mailTo, partner, devRecovery } from "../lib/store.js";
 
 const ping = (url, body) => fetch(url, { method: "POST", body, signal: AbortSignal.timeout(5000) }).catch(() => {});
@@ -27,10 +32,17 @@ export default async function handler(req, res) {
   const now = Date.now(), base = appUrl(req), done = [], problems = [];
 
   try {
+    // 0. Hevy
+    if (process.env.HEVY_API_KEY) {
+      const hevy = await syncHevy(await redis().get(K.hevy), { now, key: process.env.HEVY_API_KEY });
+      await redis().set(K.hevy, hevy);
+      if (hevyAlarm(hevy, now)) problems.push(`Hevy hasn't been reachable since ${new Date(hevy.failingSince).toISOString()}: ${hevy.error}`);
+    }
+
     // 1. passes
     const st = await withLock(async () => {
       const st = await loadState();
-      const ctx = { now, policy: effectivePolicy(st.policyState, now), workoutEnds: workoutEndsFor(st.sessions, now) };
+      const ctx = { now, policy: effectivePolicy(st.policyState, now), workoutEnds: workoutEndsFor(workoutsOf(st), now) };
       const s = settlePasses(st.passes, ctx);
       for (const p of asksDue(s.passes, ctx)) {
         if (await mailMe(dayAsk(p, base, ctx.policy, now))) { p.askedAt = now; done.push(`asked: ${p.id}`); }
@@ -45,12 +57,13 @@ export default async function handler(req, res) {
     });
 
     const d = decide(inputsFrom(st, { now, devRecovery: devRecovery() }));
-    const ctx = { now, policy: d.policy, workoutEnds: workoutEndsFor(st.sessions, now) };
+    const ctx = { now, policy: d.policy, workoutEnds: workoutEndsFor(workoutsOf(st), now) };
 
-    // 2. escalation
+    // 2. escalation: from Dec 7 a missed day still counts here after midnight, though the lock is gone
+    const owed = d.checks?.escalation ?? { compliant: d.compliance.compliant, since: d.compliance.until, via: d.compliance.via };
     const e = escalate(st.escalation, {
-      now, compliant: d.compliance.compliant,
-      compliantUntil: d.compliance.until ? Date.parse(d.compliance.until) : null,
+      now, compliant: owed.compliant,
+      compliantUntil: owed.since ? Date.parse(owed.since) : null,
       requests: dayRequests(st.passes, ctx),
       warnAfterHours: now >= V4_FROM ? WARN_AFTER_HOURS_DAILY : WARN_AFTER_HOURS,
     });
@@ -61,13 +74,23 @@ export default async function handler(req, res) {
       const m =
         e.send.kind === "warning" ? warning({ now, since, partnerAt: partnerFirstAt(since, e.state.warnedAt), partnerName: p.name, dayLeft: d.passes.day.leftThisMonth, passNeedsWorkoutAfter: d.passes.nextPassNeedsWorkoutAfter }) :
         e.send.kind === "partner" ? partnerAlert({ since, now, partner: p, lastWorkout, windowHours: d.policy.workoutWindowHours }) :
-        backOnTrack({ since, now, via: d.compliance.via, partner: p });
+        backOnTrack({ since, now, via: owed.via, partner: p });
       await logEvent({ type: `escalation-${e.send.kind}`, to: e.send.to, step: e.send.step, since: new Date(since).toISOString() });
       await mailTo(e.send.to, m);
       done.push(`escalation: ${e.send.kind}`);
     }
 
-    // 3. any email that failed since the last run
+    // 3. too many brushes that were only the Oral-B app being open
+    for (const w of backupWeeks(st.brushes, now)) {
+      if (st.flags.some(f => f.kind === "backup-week" && f.week === w.week)) continue;
+      st.flags = [...st.flags, { kind: "backup-week", week: w.week, at: now }];
+      await redis().set(K.flags, st.flags);
+      await logEvent({ type: "flagged", kind: "backup-week", ...w });
+      await mailTo("both", manyBackups(w, partner()));
+      done.push("many brushing backups");
+    }
+
+    // 4. any email that failed since the last run
     const mf = await redis().get(K.mailFail);
     if (mf) { problems.push(`email failed: ${mf.subject}: ${mf.error}`); await redis().del(K.mailFail); }
   } catch (err) {

@@ -3,7 +3,7 @@
 One question: **is Randy permitted to use the MacBook right now?**
 
 ```
-workouts, brushing, weight, reading (iPhone Shortcuts) → server decides → root daemon on the Mac enforces
+workouts, brushing, weight, reading (iPhone Shortcuts), lifts (Hevy) → server decides → root daemon on the Mac enforces
 ```
 
 The server answers `GET /api/permission`. From **Mon Dec 7, 2026** (São Paulo; the [daily checks](#the-daily-checks-from-dec-7-2026)), it says no, with the first reason that applies:
@@ -17,6 +17,8 @@ The server answers `GET /api/permission`. From **Mon Dec 7, 2026** (São Paulo; 
 7. 20:00 or later, and fewer than 2 brushes today → `evening_brush_missing`
 8. a Saturday or Sunday, and the weekend's MacBook time is used up → `weekend_time_used`
 9. otherwise → `{"allowed": true, "reason": null}`
+
+A [skip](#skips-and-workout-credits) your partner approved turns off 2–8 until it ends. The night always applies.
 
 Until Dec 6 the old rules run: 22:00 lockout, and a satisfactory workout (≥25 min, ≥5 min above 120 bpm) every 48 h (`workout_noncompliance`). That code is marked "until Dec 7" and can be deleted once Dec 7 has passed.
 
@@ -34,25 +36,26 @@ The Mac daemon asks the server every 60 s. While the answer is no, whoever is lo
 
 All in `lib/checks.js`, São Paulo time.
 
-**Workouts** come from the Watch's heart rate (the Report Workout Shortcut), so lifting counts as long as you record it on the Watch.
+**Workouts** come from the Watch's heart rate (the Report Workout Shortcut) and from Hevy. Only readings whose source is `Randy's Apple Watch` count: see [What counts as real data](#what-counts-as-real-data).
 
 - A **workout** is one session of **30+ minutes**, of any kind.
 - A **cardio** workout also has **10+ of those minutes above 120 bpm**.
+- A **lift** logged in **Hevy** is a workout if it lasted 30+ minutes and has at least one working set with a weight and reps. It needs no heart rate. The scheduler fetches lifts every 5 minutes, so finish the workout in Hevy and wait up to 5 minutes. A Hevy timer left running counts as 3 h at most.
+- A lift you also wear the Watch for is **one** workout, and it counts as cardio too if its heart rate says so. Cardio straight before or after it is a second workout only with 30 minutes of its own (`lib/lifts.js`).
 
 **Weekdays: one workout each day, by 20:00.**
 
 - A workout counts for a weekday if it ends after 20:00 the day before (Monday: after Sunday 20:00).
 - At 20:00, if today has no workout yet, the Mac locks until you do one. Work out in the morning or during the day and it never locks.
 - **One workout counts for one weekday.** A workout after 20:00 first pays for that night if you missed it; if you didn't, it counts toward tomorrow. So training only at night means the Mac is locked every evening from 20:00 until the workout.
-- **A missed night carries into the morning:** the Mac stays locked until you work out. That workout pays the missed night, and today still needs its own by 20:00.
-- A missed night can be paid until the next weekday's 20:00 check (Friday's until Monday 20:00). After that it's dropped: the lockout was its cost.
+- **A missed night is dropped at midnight.** Until then a workout pays it and unlocks the Mac. After that the evening's lockout was its cost: the next morning is unlocked, and you never owe two workouts on one day.
 - **Cardio every other weekday:** a weekday whose previous weekday (for Monday: Friday) had no cardio needs a cardio workout. Run Mon/Wed/Fri and lift Tue/Thu and it never locks. Weekend cardio never counts as Monday's cardio. A workout after Sunday 20:00 is Monday's workout, though.
 
 | example | what happens |
 |---|---|
 | Tuesday, run at 07:00 | Tuesday's workout: no lock at 20:00 |
 | Tuesday, nothing by 20:00 | locked at 20:00; a 21:00 lift is Tuesday's workout and unlocks |
-| Tuesday skipped entirely | Wednesday morning locked; a 07:00 run pays Tuesday; Wednesday still needs its own by 20:00 |
+| Tuesday skipped entirely | locked from 20:00 to midnight; Wednesday morning is open, and Wednesday needs its own workout by 20:00 |
 | Tuesday, 07:00 and 21:00 | the 21:00 one is Wednesday's: no lock Wednesday at 20:00 |
 
 **Friday weigh-in.** On Fridays the Mac stays locked until a weight from that day reaches the server ([4d](#4d-weight-shortcut)).
@@ -60,12 +63,12 @@ All in `lib/checks.js`, São Paulo time.
 **Weekends.**
 
 - A **cardio workout started Saturday 00:00 or later** unlocks Saturday and Sunday, **unless** Friday's weight is **at or under 85 kg** (`weightGoalKg`), or **lower than last Friday's**. Only the first reading of each Friday counts; the same weight isn't a loss.
-- A missed Friday carries into Saturday. One Saturday cardio covers both: Friday's workout and the weekend's.
+- A missed Friday doesn't carry into Saturday. The weekend only asks for its own cardio.
 - **Reading gate:** the Mac stays locked until your Apple Books reading since Monday 00:00 adds up to **1 h**. Reading during the week covers it; otherwise read an hour on Saturday morning. Weekend reading counts, and it also earns weekend time.
 
 **Brushing, every day:** the morning brush unlocks the Mac (as before), and from 20:00 the Mac needs **2 brushes today**.
 
-**Day passes** cover one workout (see [Passes](#passes)). Nothing covers brushing, the weigh-in, the reading gate or the night.
+**Day passes** cover one workout (see [Passes](#passes)). Only a [skip](#skips-and-workout-credits) from your partner covers brushing, the weigh-in or the reading gate. Nothing covers the night.
 
 ## Weekend time
 
@@ -90,7 +93,30 @@ The Mac stays locked each day until you've brushed that day (`lib/brushing.js`, 
 
 - A brush of 2+ minutes counts for the São Paulo calendar day it **started** in. Last night's brush doesn't unlock the morning; a brush after midnight does count for that day.
 - It counts once the Brushing Shortcut ([4b](#4b-brushing-shortcut)) has sent it. The Mac asks every 60 s, so it unlocks within a minute of the server having it.
+- Only Oral-B's sessions count, not ones typed into the Health app.
+- **Backup:** Oral-B sometimes fails to sync to Health, so having the Oral-B app open for 2 to 30 minutes counts as a brush too. When the real session arrives, it replaces the backup. More than **2 unreplaced backups a week** and your partner gets an email (`BACKUP` in `lib/brushing.js`; a backup has 12 h to be replaced).
 - Passes don't cover it. The nightly lockout still comes first.
+
+## What counts as real data
+
+Apple Health names the app or device behind every sample, and the Shortcuts send that name along (`lib/sources.js`).
+
+- **Heart rate** counts only from `Randy's Apple Watch` (`WATCH_SOURCE`). If you rename or replace the Watch, change it there.
+- **Brushing** counts only from Oral-B, or the backup above.
+- Anything else is ignored. If it would have made a workout or a brush, **you and your partner both get an email**, once.
+- Shortcuts that don't send a source yet keep working until the first post that has one, and never from **Mon Jan 4, 2027** (`SOURCES_REQUIRED_FROM`).
+- The Watch didn't record a real workout? Ask for a credit (next section).
+
+## Skips and workout credits
+
+Two things only your partner can grant. You ask from the phone ([4](#4-passes-from-the-iphone-shortcuts)) with a reason, your partner gets an email with a link, and the page behind it has the buttons (`lib/skips.js`).
+
+- **Skip:** approved for **today** or **until Sunday**. Everything except the nightly lockout is off until then, and the weekdays it covers count as done, cardio included.
+- **Workout credit:** "my workout didn't register". It counts as one workout (cardio, lift, or any) at the time you asked. If the real workout turns up later the same day, it replaces the credit.
+- **Refusing always wins.** The same link can refuse after an approval. It takes effect at once (the Mac locks at its next check) and that request can't be approved again.
+- **You both get an email on every approval and refusal.** The link needs no key, and the emails go out from your Gmail, so your partner's approval email says how to refuse one your partner didn't give.
+- No answer in 24 h → the request lapses. One open request of each kind at a time.
+- An approval cancels a day pass that's still in progress, unspent.
 
 ## Blocked sites
 
@@ -109,7 +135,7 @@ Blocked all the time: **x.com, twitter.com, ifood.com.br, ifood.com, rappi.com.b
 
 ## Passes
 
-Passes cover **workouts only**. Brushing, the weigh-in, the reading gate and the nightly lockout have no exceptions, ever. There are no vacation passes: the rules apply on vacation too.
+Passes cover **workouts only**. For anything else there's only a [skip](#skips-and-workout-credits), which your partner has to approve. There are no vacation passes: the rules apply on vacation too.
 
 **Day pass:** 4 per calendar month (New York time). From Dec 7 each one counts as **one workout, cardio included**, at the moment it activates: one weekday's workout, or the weekend's cardio. It never covers two. (Until then it covers the 48 h rule for 24 h.)
 
@@ -131,7 +157,7 @@ Your partner holds the **admin key**: rule changes and admin actions. You hold t
 
 **Escalation.** When you're out of workout compliance (a workout due and not done, no pass covering it; the weekend's cardio counts too):
 
-1. A **warning to you only**, at the first scheduler run after it started. From Dec 7 it waits 10 h, so a night you pay the same evening sends nothing; a missed 20:00 check still unpaid at 06:00 does (`WARN_AFTER_HOURS_DAILY`).
+1. A **warning to you only**, at the first scheduler run after it started. From Dec 7 it waits 10 h, so a night you pay the same evening sends nothing; a missed 20:00 check with no workout since does, at 06:00 (`WARN_AFTER_HOURS_DAILY`). The missed night no longer locks the Mac by then, but it still counts here until you work out.
 2. **24 h later:** an email to both of you. Yours is in English. His is in Portuguese, in his time zone. This repeats **every 24 h** until you're back.
 3. Back in compliance, by a workout or a pass that activates → he's told, if he was ever emailed.
 
@@ -145,6 +171,12 @@ The clock runs from when it started and never resets. The **first** day-pass req
 server/            Vercel project (root directory = server)
   lib/rules.js       the rules and ALL baselines. Pure functions; decide() is the whole decision.
   lib/checks.js      the daily checks from Dec 7 2026: workouts, cardio, weigh-in, weekend, reading gate (pure)
+  lib/lifts.js       Hevy lifts, and one list of all workouts (pure)
+  lib/hevy.js        fetches the lifts from Hevy
+  lib/sources.js     which data sources count, and what gets flagged (pure)
+  lib/skips.js       skips and workout credits from your partner (pure)
+  lib/skip-page.js   your partner's page for them (served by api/confirm)
+  lib/page.js        the HTML shell of the email-link pages
   lib/passes.js      day passes (pure)
   lib/usage.js       time at the Mac: what counts as use, recorded per day (pure)
   lib/weekend.js     the weekend pool: what you earned, what you've used, reading sessions (pure)
@@ -161,7 +193,7 @@ server/            Vercel project (root directory = server)
   api/read           the Books Shortcuts post "open" and "close" here (PHONE_KEY)
   api/weight         the Log Weight Shortcut posts your weight here (PHONE_KEY)
   api/pass           your passes, from the phone (USER_KEY)
-  api/confirm        the "are you sure?" link from the email (the link's token is the key)
+  api/confirm        the links in the emails: your "are you sure?" and your partner's skips (the link's token is the key)
   api/tick           the scheduler, every 5 min (CRON_KEY)
   api/policy         view (USER_KEY) / change (ADMIN_KEY) restrictions
   api/admin          dev recovery override, reset workouts, test email (ADMIN_KEY)
@@ -220,6 +252,7 @@ These live in `lib/rules.js`. Only the admin key can change them: `/api/policy?k
 | `PARTNER_EMAIL` | your partner's Gmail address. Leave it empty until he's agreed; until then everything goes to you only. |
 | `PARTNER_NAME` | his first name, as used in his emails ("Oi …") |
 | `PARTNER_TIMEZONE` | optional; defaults to `America/Sao_Paulo` (the times in his emails) |
+| `HEVY_API_KEY` | from hevy.com → Settings → Developer (needs Hevy Pro). Without it, lifts only count through the Watch. |
 | `MAC_HEALTHCHECK_URL` | ping URL of a new Healthchecks.io check (see below) |
 | `CRON_HEALTHCHECK_URL` | ping URL of a second Healthchecks.io check, for the scheduler (see step 2) |
 
@@ -251,7 +284,9 @@ Each run pings the scheduler check. It sends `/fail` if anything went wrong, inc
 
 ### 3. iPhone Shortcut
 
-In **Report Workout → Get Contents of URL**, change the URL to `https://APP.vercel.app/api/workout`. If you made a new `PHONE_KEY`, also set the `Authorization` header to `Bearer PHONE_KEY`. Nothing else changes.
+In **Report Workout → Get Contents of URL**, change the URL to `https://APP.vercel.app/api/workout`. If you made a new `PHONE_KEY`, also set the `Authorization` header to `Bearer PHONE_KEY`.
+
+**Send the source.** In the **Text** action that builds each line (date, comma, value), add a comma and then the sample's source: insert the variable **Repeat Item**, tap it, and pick **Source**. Each line then looks like `2026-12-23T07:00:05-03:00,131,Randy's Apple Watch`. Run it once: the answer should have no `ignored` line.
 
 > Workout Gate's server stops receiving workouts once the Shortcut points here. If you still want it to get them, add a second **Get Contents of URL** action to the Shortcut.
 
@@ -277,6 +312,12 @@ All pass actions go to `https://APP.vercel.app/api/pass` with your **USER_KEY**.
 |---|---|
 | *(none)* | status |
 | `cancel-day` | cancel the day pass in progress (before it activates) |
+| `skip` | ask your partner for a skip; needs `reason` |
+| `credit` | ask your partner to count a workout that didn't register; needs `reason` and `type` = `cardio`, `lift` or `any` |
+
+**Shortcut "Ask for a skip":** duplicate **Day pass** and change `action` to `skip`.
+
+**Shortcut "Workout didn't register":** duplicate **Day pass**, add **Choose from List** (`cardio`, `lift`, `any`) at the top, change `action` to `credit`, and add `type` = *Chosen Item*.
 
 `maclockout status` on the Mac shows the same passes section.
 
@@ -293,7 +334,7 @@ Weekend time banked for the weekend of Sat, Dec 12: 9h 30m (at most 16h)
 
 ### 4b. Brushing Shortcut
 
-Brushing reaches the server from Apple Health. Whatever logs your brushing into Health (the toothbrush's app, or you in the Health app) works.
+Brushing reaches the server from Apple Health. Only sessions logged by Oral-B count; the app-open backup is below.
 
 **Shortcut "Brushing":**
 
@@ -301,7 +342,7 @@ Brushing reaches the server from Apple Health. Whatever logs your brushing into 
 2. **Repeat with Each** (the Health samples):
    - **Format Date** *Start Date* → **ISO 8601**, *Include ISO 8601 Time* on
    - **Format Date** *End Date* → **ISO 8601**, *Include ISO 8601 Time* on
-   - **Text**: *Formatted Date (start)*`,`*Formatted Date (end)*
+   - **Text**: *Formatted Date (start)*`,`*Formatted Date (end)*`,`*Repeat Item → Source* (insert **Repeat Item**, tap it, pick **Source**)
 3. **Combine Text** (*Repeat Results*) with **New Lines**.
 4. **Get Contents of URL**:
    - URL `https://APP.vercel.app/api/brush`, Method **POST**
@@ -311,11 +352,14 @@ Brushing reaches the server from Apple Health. Whatever logs your brushing into 
 
 It answers e.g. `Got 2 brushing sessions (2 of 2+ min).` followed by your weekend time. Re-sending the same days is harmless. Make it run by itself. The Mac waits for each day's first brush, and from Dec 7 for the second one from 20:00, so it should run soon after you brush:
 
-- **Automation → App → Oral-B → Is Closed**, **Run Immediately**: runs it as you leave the Oral-B app. This is the one that matters: the evening brush only counts once it has been sent.
+- **Automation → App → Oral-B → Is Closed**, **Run Immediately**. This is the one that matters: the evening brush only counts once it has been sent. Two steps:
+  1. **Get Contents of URL**: `https://APP.vercel.app/api/brush`, **POST**, header `Authorization` = `Bearer PHONE_KEY`, Request Body **JSON** `event` = `close` (the backup).
+  2. **Run Shortcut**: Brushing.
+- **Automation → App → Oral-B → Is Opened**, **Run Immediately**: the same **Get Contents of URL** with `event` = `open`.
 - **Automation → Time of Day**, **Run Immediately**, one automation per time: every 30 minutes through your usual morning (e.g. 06:30, 07:00, 07:30, 08:00, 08:30, 09:00, 09:30, 10:00), plus 19:30 and 20:05 for the evening brush.
 - Or tap the Shortcut. The Mac picks the brush up within a minute either way.
 
-Test without a toothbrush: `curl -X POST "https://APP.vercel.app/api/brush?format=text" -H "Authorization: Bearer PHONE_KEY" -H "Content-Type: application/json" -d '{"brushes_csv":"2026-10-19T08:00:00-03:00,2026-10-19T08:02:10-03:00"}'`
+Test without a toothbrush: `curl -X POST "https://APP.vercel.app/api/brush?format=text" -H "Authorization: Bearer PHONE_KEY" -H "Content-Type: application/json" -d '{"brushes_csv":"2026-10-19T08:00:00-03:00,2026-10-19T08:02:10-03:00,Oral-B"}'`
 
 ### 4c. Books Shortcuts
 
@@ -446,6 +490,17 @@ To run it again: `/api/admin?key=ADMIN_KEY&action=reset-workouts`.
 - Before it activates, open the same link again and tap **Cancel it**. Status shows `4 of 4 left this month`, and `/api/events` shows `pass-day` → `pass-confirm` → `pass-cancel`.
 - Do a workout to get back in compliance.
 
+## Shipping lifts, sources and skips (rules v5, phase 1)
+
+The rules change as soon as it's merged; there's no start date to check. The 20:00 check and cardio every other weekday stay as they are.
+
+1. **Hevy key:** hevy.com → Settings → Developer → generate a key. Your partner adds it in Vercel as `HEVY_API_KEY`, before merging (a new variable only applies from the next deploy).
+2. **Merge** into `main` (your partner, on GitHub). Vercel deploys in about a minute.
+3. **Lifts:** within 5 minutes the scheduler's run answers `ok: true`. If Hevy fails for an hour, the scheduler check in Healthchecks goes red with the reason.
+4. **Phone:** add the source to Report Workout ([3](#3-iphone-shortcut)) and Brushing ([4b](#4b-brushing-shortcut)), add the two Oral-B automations, and make the skip and credit Shortcuts ([4](#4-passes-from-the-iphone-shortcuts)). Do it before **Mon Jan 4**: from then on, data without a source doesn't count.
+5. **Mac** (optional): `sudo ./install.sh` from the `mac` folder, so `maclockout` also shows skips and lifts. The lock itself doesn't need it.
+6. **Try the skip once:** ask for one, have your partner approve it, then refuse it. The Mac should unlock, then lock again within about two minutes.
+
 ## Shipping the daily checks (rules from Dec 7, 2026)
 
 No new environment variables. The server side does nothing new until Mon Dec 7 00:00 São Paulo, except: 4 day passes a month, vacation passes gone, and the adult-site filter.
@@ -523,7 +578,7 @@ The goal: he owns everything that could switch the system off or change the rule
 5. **Point everything at the new server.**
    - In cron-job.org, change the job URL to `https://NEW-APP.vercel.app/api/tick` and the header to the new `CRON_KEY`. The job can stay in your account: if you pause it, his scheduler check goes down and he's told.
    - On the Mac: `cd mac-lockout/mac && sudo ./install.sh https://NEW-APP.vercel.app NEW_MAC_KEY HEALTHCHECK_PING_URL`. It keeps the current mode. Run `sudo maclockout mode enforce` if it's not already enforcing.
-   - On the iPhone, change the URLs in **Report Workout**, **Brushing**, the Books automations, **Log Weight** and **Day pass**, and the key headers.
+   - On the iPhone, change the URLs in **Report Workout**, **Brushing**, the Oral-B and Books automations, **Log Weight**, **Day pass** and the skip and credit Shortcuts, and the key headers.
    - Do a workout and run **Report Workout**. `maclockout` should say ALLOWED.
 
 6. **Close the old copy.** Delete your old Vercel project and its Upstash database, so nothing old answers on another URL.
@@ -548,6 +603,8 @@ To change a rule, he opens `https://NEW-APP.vercel.app/api/policy?key=ADMIN_KEY&
 
 ## Known limits
 
-- You have root on the Mac. So you hold `MAC_KEY`, `PHONE_KEY` and the Mac's Healthchecks ping URL, and could fake check-ins or workouts. That's anti-tampering, which is out of scope for now. Anything else you switch off (the scheduler, the emails, the daemon) is reported to him.
+- You have root on the Mac. So you hold `MAC_KEY`, `PHONE_KEY` and the Mac's Healthchecks ping URL, and could fake check-ins, or post made-up data with the right source name. The source check stops data typed into the Health app, not that. Anything else you switch off (the scheduler, the emails, the daemon) is reported to him.
+- Hevy workouts are logged by hand, so a lift trusts you to log what you did.
+- The links in your partner's emails are in your Gmail's Sent folder. Approving one yourself sends your partner an email, and a refusal undoes it.
 - Weights are typed in by hand, so the weekend exemption trusts you to type the real number.
 - The confirm link is the only key a confirmation needs, so don't forward that email.

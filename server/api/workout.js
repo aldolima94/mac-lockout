@@ -1,14 +1,20 @@
 // POST /api/workout — the iPhone Shortcut sends recent heart-rate readings here.
-// Same body as Workout Gate v2, so the Shortcut only needs a new URL (and key).
-// Key: PHONE_KEY.  Body: { "samples_csv": "2026-09-30T18:44:05-03:00,103\n..." }  or  { "samples": [{t, bpm}] }
+// Key: PHONE_KEY.  Body: { "samples_csv": "2026-09-30T18:44:05-03:00,103,Randy's Apple Watch\n..." }
+//   (one reading per line: time,bpm,source)  or  { "samples": [{ t, bpm, source }] }
+// Only readings from the Watch count (lib/sources.js). If others would have made a
+// workout, you and your partner get an email.
 
 import { detectSessions, mergeSessions, decide, inputsFrom } from "../lib/rules.js";
-import { redis, K, hasKey, deny, readBody, loadState, logEvent, devRecovery } from "../lib/store.js";
+import { isWorkout } from "../lib/checks.js";
+import { sift, isWatch, countSources, newFlags } from "../lib/sources.js";
+import { flagged } from "../lib/messages.js";
+import { redis, K, hasKey, deny, readBody, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
 
 function parseCsv(text) {
   return String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
-    const c = line.lastIndexOf(",");
-    return { t: line.slice(0, c).trim(), bpm: parseFloat(line.slice(c + 1)) };
+    const [t, bpm, ...rest] = line.split(",");
+    if (/^\d+$/.test(rest[0]?.trim() ?? "")) rest.shift();   // a decimal comma: 103,5
+    return { t: t.trim(), bpm: parseFloat(bpm), source: rest.join(",").trim() };
   });
 }
 
@@ -17,27 +23,48 @@ export default async function handler(req, res) {
   if (!hasKey(req, "PHONE_KEY")) return deny(res);
 
   const body = readBody(req);
-  const samples = body.samples || (body.samples_csv ? parseCsv(body.samples_csv) : []);
+  const samples = (body.samples || (body.samples_csv ? parseCsv(body.samples_csv) : [])).map(s => ({ ...s, at: Date.parse(s.t) }));
   const now = Date.now();
 
   const st = await loadState();
   const before = decide(inputsFrom(st, { now, devRecovery: devRecovery() }));
 
-  const found = detectSessions(samples);
+  const prevSince = st.sources?.heart ?? null;
+  const { kept, refused, unsourced, since } = sift(samples, { ok: isWatch, now, since: prevSince });
+  if (since !== prevSince) await redis().set(K.sources, { ...st.sources, heart: since });
+
+  const found = detectSessions(kept);
   const sessions = mergeSessions(st.sessions, found, now);
   await redis().set(K.sessions, sessions);
   await redis().set(K.phoneLast, now);
 
-  const after = decide(inputsFrom(st, { now, devRecovery: devRecovery(), sessions }));
+  // Readings from elsewhere that would have been a workout. Only those after the
+  // first post that named its sources: older ones came before this rule.
+  const fakes = prevSince === null ? [] : detectSessions(refused.filter(x => x.at >= prevSince)).filter(isWorkout)
+    .map(s => ({ kind: "heart", start: Date.parse(s.start), end: Date.parse(s.end), count: s.readings,
+      source: refused.find(x => x.at >= Date.parse(s.start))?.source ?? "" }));
+  const { flags, fresh } = newFlags(st.flags, fakes, now);
+  if (fresh.length) {
+    await redis().set(K.flags, flags);
+    for (const f of fresh) {
+      await logEvent({ type: "flagged", ...f });
+      await mailTo("both", flagged(f, partner()));
+    }
+  }
+
+  const after = decide(inputsFrom({ ...st, sessions }, { now, devRecovery: devRecovery() }));
+  const slim = found.map(({ perMin, ...s }) => s);
   await logEvent({
-    type: "workout-post", samples: samples.length, sessionsFound: found,
+    type: "workout-post", samples: samples.length, sources: countSources(samples), sessionsFound: slim,
     compliantBefore: before.compliance.compliant, compliantAfter: after.compliance.compliant,
     compliantUntil: after.compliance.until, via: after.compliance.via,
   });
 
+  const ignored = refused.length + unsourced.length;
   return res.status(200).json({
     samplesReceived: samples.length,
-    sessionsFound: found,
+    ...(ignored && { ignored, why: refused.length ? `not from the Watch: ${Object.keys(countSources(refused)).join(", ")}` : "no source: update the Report Workout Shortcut" }),
+    sessionsFound: slim,
     allowed: after.allowed,
     reason: after.reason,
     compliance: after.compliance,

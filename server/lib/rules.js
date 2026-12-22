@@ -7,6 +7,8 @@ import { MIN, HOUR, DAY, TIMEZONE, SP_TZ, nyClock, spClock, spAt, dayFromKey, fm
 import { passSummary, dayPassWorkouts } from "./passes.js";
 import { weekendBank } from "./weekend.js";
 import { dailyBrushing } from "./brushing.js";
+import { allWorkouts } from "./lifts.js";
+import { skipState } from "./skips.js";
 import { dailyChecks, isWorkout, isCardio, nightStartMinFor, V4_FROM } from "./checks.js";
 export { MIN, HOUR, DAY, TIMEZONE, nyClock, fmtNY };
 
@@ -86,10 +88,14 @@ export function detectSessions(samples) {
     const s = sorted[i], prev = sorted[i - 1];
     const gap = prev ? (s.t - prev.t) / 1000 : Infinity;
     if (!cur || gap > RULE.maxGapSec) {
-      cur = { start: s.t, end: s.t, elevatedSec: 0, n: 1, maxBpm: s.bpm };
+      cur = { start: s.t, end: s.t, elevatedSec: 0, n: 1, maxBpm: s.bpm, perMin: [] };
       sessions.push(cur);
     } else {
-      if (prev.bpm > RULE.elevatedBpm) cur.elevatedSec += gap;
+      if (prev.bpm > RULE.elevatedBpm) {
+        cur.elevatedSec += gap;
+        const m = Math.floor((prev.t - cur.start) / MIN);
+        cur.perMin[m] = (cur.perMin[m] || 0) + gap;
+      }
       cur.end = s.t;
       cur.n++;
       cur.maxBpm = Math.max(cur.maxBpm, s.bpm);
@@ -105,6 +111,8 @@ export function detectSessions(samples) {
       durationMin: round1(durationMin),
       elevatedMin: round1(elevatedMin),
       maxBpm: x.maxBpm,
+      readings: x.n,
+      perMin: Array.from(x.perMin, v => Math.round(v || 0)),   // elevated seconds, minute by minute (lib/lifts.js)
       pass: isSatisfactory({ start: new Date(x.start).toISOString(), durationMin, elevatedMin }),   // the 48 h rule (until Dec 7)
       workout: isWorkout({ durationMin, elevatedMin }),                                            // from Dec 7: counts as a workout…
       cardio: isCardio({ durationMin, elevatedMin }),                                              // …and as cardio
@@ -208,11 +216,14 @@ export const workoutEndsFor = (sessions, now) => (sessions || [])
 // Everything decide() needs from loadState() (lib/store.js), with any overrides.
 export const inputsFrom = (st, extra) => ({
   policyState: st.policyState, sessions: st.sessions, override: st.override, passes: st.passes,
-  brushes: st.brushes, usage: st.usage, reading: st.reading, weights: st.weights, ...extra,
+  brushes: st.brushes, usage: st.usage, reading: st.reading, weights: st.weights,
+  lifts: st.hevy?.lifts, skips: st.skips, ...extra,
 });
 
-// inputs: { now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights }
-export function decide({ now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights }) {
+// inputs: { now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights, lifts, skips }
+export function decide({ now, policyState, sessions: heart, override, devRecovery, passes, brushes, usage, reading, weights, lifts, skips }) {
+  const sessions = allWorkouts(heart, lifts, skips);   // heart-rate sessions, Hevy lifts, credited workouts
+  const skip = skipState(skips, now);
   const policy = effectivePolicy(policyState, now);
   const night = nightly(now, policy);
   const workoutEnds = workoutEndsFor(sessions, now);
@@ -224,7 +235,7 @@ export function decide({ now, policyState, sessions, override, devRecovery, pass
   let checks = null, comp, untilMs = null, workout;
   if (now >= V4_FROM) {
     // The daily checks (lib/checks.js): a day pass is one workout.
-    checks = dailyChecks({ now, policy, sessions, passTimes: dayPassWorkouts(passes, passCtx), brushes, weights, reading });
+    checks = dailyChecks({ now, policy, sessions, passTimes: dayPassWorkouts(passes, passCtx), brushes, weights, reading, skip });
     comp = checks.compliance;
     workout = { lastWorkout: checks.lastWorkout, lastCardio: checks.lastCardio, lastSatisfactoryWorkout: checks.lastWorkout };
   } else {
@@ -241,6 +252,7 @@ export function decide({ now, policyState, sessions, override, devRecovery, pass
 
   let allowed = true, reason = null;
   if (night.active) { allowed = false; reason = "nightly_lockout"; }
+  else if (skip.active) { /* your partner let you off: only the night still applies */ }
   else if (!brushing.met) { allowed = false; reason = "not_brushed_today"; }   // passes don't cover it
   else if (checks?.locks.length) { allowed = false; reason = checks.locks[0].reason; }
   else if (!checks && !comp.compliant) { allowed = false; reason = "workout_noncompliance"; }
@@ -260,7 +272,8 @@ export function decide({ now, policyState, sessions, override, devRecovery, pass
       limits.push(night.secondsUntilStart);
       if (!checks) limits.push(Math.floor((untilMs - now) / 1000));
       if (checks?.nextChangeAt) limits.push(Math.floor((checks.nextChangeAt - now) / 1000));
-      if (weekend.secondsLeft !== null) limits.push(weekend.secondsLeft);
+      if (skip.active) limits.push(Math.floor((skip.active.until - now) / 1000));
+      else if (weekend.secondsLeft !== null) limits.push(weekend.secondsLeft);
     }
     leaseSeconds = Math.max(0, Math.min(...limits));
   }
@@ -275,6 +288,8 @@ export function decide({ now, policyState, sessions, override, devRecovery, pass
     workout,                                               // real workouts only
     checks,                                                // from Dec 7: the daily checks (lib/checks.js); null before
     brushing,                                              // the daily brushing rule (lib/brushing.js)
+    skip: { active: skip.active && { ...skip.active, until: iso(skip.active.until) },   // lib/skips.js
+      pending: skip.pending.map(p => ({ ...p, requestedAt: iso(p.requestedAt) })) },
     passes: pass,                                          // raw (ms) — see summaryForApi
     weekend,                                               // the weekend pool (lib/weekend.js)
     policy,
