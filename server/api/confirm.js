@@ -34,7 +34,7 @@ export default async function handler(req, res) {
       const pol = ctxOf(st).policy;
       return page(res, 200, "Are you sure?", facts +
         (now + pol.dayPassActivateMinutes * 60_000 >= V4_FROM
-          ? `<p>If you confirm, the day pass activates ${pol.dayPassActivateMinutes} minutes from now and counts as one workout (cardio included). `
+          ? `<p>If you confirm, the day pass activates ${pol.dayPassActivateMinutes} minutes from now and counts as one workout (cardio or lift, whichever you need). `
           : `<p>If you confirm, the day pass activates ${pol.dayPassActivateMinutes} minutes from now and covers the workout rule for ${pol.dayPassHours} h. `) +
         `It's spent once it activates. This link works until ${fmtNY(lapseAt(p))}.</p>` +
         form(token, "confirm", "Yes, I'm sure") + form(token, "cancel", "No, cancel it", true));

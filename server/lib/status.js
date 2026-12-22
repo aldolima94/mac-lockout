@@ -4,11 +4,52 @@
 import { fmtNY, fmtSP, fmtHM } from "./time.js";
 import { weekendText } from "./weekend.js";
 import { WORKOUT } from "./checks.js";
+import { WEEK } from "./week.js";
 
 const at = iso => fmtSP(Date.parse(iso));
 const kind = p => ({ day_pass: "day pass", skip: "skip", credit: "credited by your partner" })[p.via] || (p.lift ? "lift" : p.cardio ? "cardio" : "workout");
 
+const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+// "3 of 5 workouts (2 cardio, 1 lift). Still needed: 2, including 1 lift"
+export function weekText(w) {
+  const did = [w.cardio && `${w.cardio} cardio`, w.lift && plural(w.lift, "lift"), w.other && `${w.other} other`, w.either && `${w.either} by pass or skip`].filter(Boolean);
+  const need = [w.needCardio && `${w.needCardio} cardio`, w.needLifts && plural(w.needLifts, "lift")].filter(Boolean);
+  return `${w.total} of ${WEEK.workouts} workouts${did.length ? ` (${did.join(", ")})` : ""}. ` +
+    (w.short ? `Still needed: ${w.short}${need.length ? `, including ${need.join(" and ")}` : ""}` : "Complete");
+}
+export function weekendWorkoutText(w) {
+  if (!w.owed) return "nothing owed";
+  const why = [w.short && `${plural(w.short, "workout")} short`, w.wantsCardio && "no weight loss"].filter(Boolean).join(", ");
+  const done = w.done.map(p => `${at(p.at)} (${kind(p)})`).join(", ");
+  if (w.due) return `NOT yet: ${w.dueCardio ? "a cardio workout" : "any workout"} opens ${w.owed === 1 ? "the weekend" : "today"} (${why})${done ? `; done ${done}` : ""}`;
+  return `done ${done}${w.tomorrowToo ? "; tomorrow needs one too" : ""}`;
+}
+
+// From Jan 4 2027 (lib/week.js).
+function weekLines(c) {
+  const out = [];
+  if (c.open) out.push(`Workout: LOCKED since ${at(c.open.since)}: do any workout (${WORKOUT.minMinutes}+ min) to unlock`);
+  else if (c.today) out.push(c.today.paid ? `Today's workout: done ${at(c.today.paid.at)} (${kind(c.today.paid)})`
+    : `Today's workout: NOT yet: any workout (${WORKOUT.minMinutes}+ min) by ${at(c.today.checkAt)}`);
+  out.push(`This week: ${weekText(c.week)}`);
+  if (c.weekend) out.push(`Weekend workout: ${weekendWorkoutText(c.weekend)}`);
+  if (c.weighIn.needed) out.push(c.weighIn.kg !== null ? `Weigh-in today: ${c.weighIn.kg} kg` : `Weigh-in today: NOT yet: the Mac stays locked until today's weight reaches the server`);
+  const r = c.readingGate;
+  if (r) out.push(`Reading this week: ${fmtHM(r.minutes)} of ${fmtHM(r.needed)} for today${r.met ? ": done" : ": the Mac stays locked until then"}`);
+  if (c.readingNext !== null) out.push(`Reading for next week: ${fmtHM(c.readingNext)}`);
+  out.push(brushLine(c.evening));
+  return out;
+}
+
+const brushLine = e => (e.met ? `Brushing today: ${e.count} of ${e.needed}${e.checked ? "" : " by 20:00"}`
+  : `Brushing today: ${e.count} of ${e.needed}: LOCKED until you brush again (run the Brushing Shortcut)`);
+
+// What the Books and Brushing Shortcuts show after their own line.
+export const afterText = d => (d.checks?.v5 ? statusText(d) : weekendText(d.weekend));
+
 export function checksLines(c) {
+  if (c.v5) return weekLines(c);
   const out = [];
   if (c.open) {
     out.push(`Workout: LOCKED since ${at(c.open.since)}: ${c.open.needsCardio ? "a cardio workout" : "a workout"} is due ` +
@@ -35,9 +76,7 @@ export function checksLines(c) {
     out.push(c.readingGate.met ? `Reading this week: ${fmtHM(c.readingGate.minutes)} (the weekend gate's ${fmtHM(c.readingGate.needed)}: done)`
       : `Reading this week: ${fmtHM(c.readingGate.minutes)} of ${fmtHM(c.readingGate.needed)}: the Mac stays locked until you've read ${fmtHM(c.readingGate.needed)} since Monday`);
   }
-  const e = c.evening;
-  out.push(e.met ? `Brushing today: ${e.count} of ${e.needed}${e.checked ? "" : " by 20:00"}`
-    : `Brushing today: ${e.count} of ${e.needed}: LOCKED until you brush again (run the Brushing Shortcut)`);
+  out.push(brushLine(c.evening));
   return out;
 }
 

@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// The daily checks (rules v4, from Mon Dec 7 2026). Pure: no Redis, no clock reads.
+// The daily checks (rules v4, Mon Dec 7 2026 to Sun Jan 3 2027; from Jan 4
+// lib/week.js replaces them, using the helpers here). Pure: no Redis, no clock reads.
 // All times are São Paulo.
 //
 // Workouts (heart-rate sessions from the Watch, lib/rules.js detectSessions; lifts
@@ -145,6 +146,12 @@ export function readWeight({ kg, at, now, weights, force = false }) {
   return { reading: { at: t, kg: v } };
 }
 
+// Brushes of 2+ minutes today.
+export const countBrushes = (now, brushes) => (brushes || []).filter(b => {
+  const s = Date.parse(b.start), e = Date.parse(b.end);
+  return !isNaN(s) && !isNaN(e) && s <= now && e - s >= BRUSH.minMinutes * MIN && spDayNumber(s) === spDayNumber(now);
+}).length;
+
 // ── everything at once ───────────────────────────────────────────────────────
 
 // inputs: { now, policy, sessions, passTimes, brushes, weights, reading, skip }  (now ≥ V4_FROM)
@@ -186,11 +193,7 @@ export function dailyChecks({ now, policy, sessions = [], passTimes = [], brushe
   }
 
   // Evening brushing: two brushes today by 20:00.
-  let brushesToday = 0;
-  for (const b of brushes || []) {
-    const s = Date.parse(b.start), e = Date.parse(b.end);
-    if (!isNaN(s) && !isNaN(e) && s <= now && e - s >= BRUSH.minMinutes * MIN && spDayNumber(s) === today) brushesToday++;
-  }
+  const brushesToday = countBrushes(now, brushes);
   const evening = { count: brushesToday, needed: EVENING_BRUSHES, from: iso(checkAt), checked: now >= checkAt, met: now < checkAt || brushesToday >= EVENING_BRUSHES };
 
   // What locks the Mac right now, most urgent first.

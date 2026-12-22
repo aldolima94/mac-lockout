@@ -13,6 +13,8 @@
 // time actually used is spent (lib/usage.js); it can all go on Saturday. What's
 // left is gone when the week ends.
 //
+// From the week of Jan 4 2027 nothing is earned: every weekend is a flat 16 h.
+//
 // Weeks before Dec 7 2026 also earned 1 h per workout streak day and 30 min per
 // brush (2 a day). Delete that once the week of Nov 30 is over.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -21,6 +23,7 @@ import { MIN, spDayNumber, spAt, mondayOf, dayKey, dayFromKey, fmtDay, fmtHM } f
 import { WEEKEND_POOL_FROM, daytimeWindow, offMs } from "./usage.js";
 import { BRUSH } from "./brushing.js";
 import { V4_FROM_DAY } from "./checks.js";
+import { V5_FROM_DAY } from "./week.js";
 export { WEEKEND_POOL_FROM };
 
 export const WEEKEND_MAX_MINUTES = 16 * 60;
@@ -35,6 +38,7 @@ export function weekendBank({ now, policy, workoutEnds = [], brushes = [], usage
   const today = spDayNumber(now);
   const monday = mondayOf(today), friday = monday + 4, saturday = monday + 5, sunday = monday + 6;
   const limited = monday >= dayFromKey(WEEKEND_POOL_FROM);
+  const flat = monday >= V5_FROM_DAY;   // from the week of Jan 4: 16 h, nothing to earn
   const v4 = monday >= V4_FROM_DAY;   // from the week of Dec 7: no streaks, nothing for brushing
 
   // Off the Mac, Monday–Friday daytime.
@@ -75,14 +79,14 @@ export function weekendBank({ now, policy, workoutEnds = [], brushes = [], usage
   const brushMin = brushCount * BRUSH.earnMinutes;
   const readMin = Math.floor(readTotal / MIN);
   const earnedMin = offMin + streakMin + brushMin + readMin;
-  const totalMin = Math.min(WEEKEND_MAX_MINUTES, earnedMin);
+  const totalMin = flat ? WEEKEND_MAX_MINUTES : Math.min(WEEKEND_MAX_MINUTES, earnedMin);
 
   const usedMs = (usage?.saturdays?.[dayKey(saturday)] || 0) + (usage?.sundays?.[dayKey(sunday)] || 0);
   const isWeekend = today >= saturday;
   const leftMs = Math.max(0, totalMin * MIN - usedMs);
 
   return {
-    saturday: dayKey(saturday), saturdayDay: saturday, sunday: dayKey(sunday), limited, isWeekend, v4,
+    saturday: dayKey(saturday), saturdayDay: saturday, sunday: dayKey(sunday), limited, isWeekend, v4, flat,
     offMin, streakMin, brushMin, readMin, earnedMin, totalMin, maxMin: WEEKEND_MAX_MINUTES, streakDays,
     usedMin: Math.floor(usedMs / MIN),
     leftMin: Math.floor(leftMs / MIN),
@@ -115,6 +119,10 @@ export function weekendText(w) {
   if (!w.limited) {
     const first = dayFromKey(WEEKEND_POOL_FROM);
     return `Weekend time: one pool for Saturday and Sunday from the week of ${fmtDay(first)} (first weekend ${fmtDay(first + 5)}).`;
+  }
+  if (w.flat) {
+    return !w.isWeekend ? `Weekend time: ${fmtHM(w.totalMin)} for ${fmtDay(w.saturdayDay)} and Sunday together`
+      : `Weekend time: ${w.leftMin > 0 ? `${fmtHM(w.leftMin)} left` : "all used up"} (used ${fmtHM(w.usedMin)} of ${fmtHM(w.totalMin)})`;
   }
   const parts = w.v4
     ? `  ${fmtHM(w.offMin)} off the Mac + ${fmtHM(w.readMin)} reading`

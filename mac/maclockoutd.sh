@@ -29,7 +29,7 @@
 # adult-site filter (SafeSitesFilterBehavior), forces Google SafeSearch, and sends
 # all of Chrome's DNS through Cloudflare's family resolver, which refuses adult
 # domains (DnsOverHttpsMode "secure": no fallback to the normal DNS).
-# Notices: a heads-up from the server (notice=…, 19:00–20:00 when the evening
+# Notices: a heads-up from the server (notice=…, up to an hour before a check, like 20:00, when the
 # check isn't met yet) is shown once in a dialog.
 # And every other browser is quit on sight: any running app that registers for
 # http/https links, or is a known browser, unless the server lists its bundle ID

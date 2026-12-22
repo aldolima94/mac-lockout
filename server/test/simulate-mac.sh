@@ -3,6 +3,8 @@
 # the macOS-only commands (stat /dev/console, launchctl, pkill, id) faked.
 # Not a substitute for the real Mac test; it checks the daemon's logic.
 #   bash server/test/simulate-mac.sh      (from the repo root, on Linux or macOS)
+#   PART=2 PORT=8810 bash …               only one part (1 to 6). They're independent, so they can
+#                                         run side by side on ports at least 2 apart.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d); FAKE=$W/fake; BIN=$W/bin; BASE=$W/maclockout
@@ -41,6 +43,11 @@ EOF
 cat > "$BIN/pkill" <<EOF
 #!/bin/bash
 echo "pkill \$*" >> "$FAKE/calls"; echo root > "$FAKE/console"
+EOF
+# ps: the real one, without the test apps of another part running at the same time.
+cat > "$BIN/ps" <<EOF
+#!/bin/bash
+/bin/ps "\$@" | awk -v w="$W/" '!/\/apps\/(Fake Browser|Plain Tool|Tor Browser)\.app\// || index(\$0, w)'
 EOF
 chmod +x "$BIN"/*
 
@@ -82,6 +89,9 @@ NIGHT=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^night_activ
 REASON=$(curl -s "$URL/api/permission?key=a&format=text" | sed -n 's/^reason=//p')
 echo "(server says night_active=$NIGHT → expected reason $REASON)"
 
+part() { [ -z "${PART:-}" ] || [ "$PART" = "$1" ]; }
+
+if part 1; then
 echo "Step 2 — dry run, noncompliant"
 expect "YOU WOULD BE LOCKED OUT: $REASON" "dry run reports the lockout"
 [ "$(cat "$FAKE/console")" = randy ] && ok "still logged in" || bad "was logged out in dry run"
@@ -116,8 +126,12 @@ PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | gre
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | grep -q "^Adult sites:      blocked in Chrome" \
   && ok "maclockout status shows the adult filter" || bad "maclockout status adult filter"
 
+fi
+
+if part 2; then
 echo "Chrome profile — written, asked for, and in charge once installed"
 P="$MACLOCKOUT_PROFILE"
+for i in $(seq 1 15); do grep -q "Install the Mac Lockout Chrome profile" "$FAKE/calls" 2>/dev/null && break; sleep 1; done
 plutil -lint "$P" >/dev/null 2>&1 && ok "profile file is a valid plist" || bad "profile file missing or invalid"
 [ "$(plutil -extract PayloadContent.0.PayloadType raw -o - "$P" 2>/dev/null)" = com.google.Chrome ] &&
   [ "$(plutil -extract PayloadContent.0.URLBlocklist.0 raw -o - "$P" 2>/dev/null)" = x.com ] &&
@@ -171,6 +185,9 @@ else
   echo "  (no cc or plutil — skipped)"
 fi
 
+fi
+
+if part 3; then
 echo "Passes show up in maclockout status"
 R=$(curl -s "$URL/api/pass?key=u&action=day&reason=testing&format=text")
 echo "$R" | grep -q "The pass will unlock in about 1 hour" && ok "day pass requested from the phone endpoint" || bad "day pass request: $R"
@@ -198,6 +215,9 @@ expect "ALLOWED" "override → ALLOWED"
 curl -s "$URL/api/admin?key=a&action=clear-override" > /dev/null; newlog
 expect "DENIED: $REASON" "cleared → DENIED again"
 
+fi
+
+if part 4; then
 echo "Step 3 — enforce"
 newlog; : > "$FAKE/calls"; echo enforce > "$BASE/mode"
 expect "logging out in" "logout scheduled"
@@ -231,6 +251,9 @@ else
   expect "logged out randy" "logged out after grace" 40
 fi
 
+fi
+
+if part 5; then
 echo "Daily checks — the 19:00 heads-up (server clock moved to Tue Dec 8 19:30 São Paulo)"
 echo dryrun > "$BASE/mode"
 waitlog "DENIED: .* (mode dryrun)" 30   # let the last step's logout finish
@@ -250,9 +273,29 @@ grep -q "^Today's workout:  not yet (any workout, 30+ min)" "$W/status.txt" && g
 curl -s "$URL/__test/advance?minutes=31" > /dev/null
 expect "LOCKED OUT: workout_due" "20:00 → locked: workout due"
 
+echo "From Jan 4 2027 — the 11:00 check (server clock moved to Tue Jan 5 10:30 São Paulo)"
+server_clock 2027-01-05T10:30:00-03:00
+curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" \
+  -d '{"brushes_csv":"2027-01-05T07:00:00-03:00,2027-01-05T07:02:10-03:00,Oral-B"}' > /dev/null
+newlog; console randy
+expect "LOCKED OUT: reading_short" "nothing read yet → locked"
+curl -s -X POST "$URL/api/read" -H "Authorization: Bearer p" -d "event=open" > /dev/null
+curl -s "$URL/__test/advance?minutes=31" > /dev/null
+curl -s -X POST "$URL/api/read" -H "Authorization: Bearer p" -d "event=close" > /dev/null
+newlog
+expect "LOCKED OUT: workout_due" "read 31 minutes, now past 11:00 → locked for the workout"
+PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status > "$W/status.txt"
+grep -q "^This week:        0 of 5 workouts. Still needed: 5, including 2 cardio and 2 lifts" "$W/status.txt" &&
+  grep -q "^Reading (week):   31m of 30m needed for today" "$W/status.txt" &&
+  grep -q "^Weekend time:     16h for Saturday and Sunday together" "$W/status.txt" \
+  && ok "maclockout status shows the week" || { bad "maclockout status week"; cat "$W/status.txt"; }
+
 echo "Events on the server"
 curl -s "$URL/api/events?key=a" | grep -o '"type": "[a-z-]*"' | sort | uniq -c | sed 's/^/    /'
 
+fi
+
+if part 6; then
 echo "Fail closed — server gone"
 kill $DPID 2>/dev/null; wait $DPID 2>/dev/null
 cat > "$BASE/state" <<EOF
@@ -329,6 +372,7 @@ newlog; sleep_mac 20; sleep 3
 grep -q "woke up\|server problem" "$BASE/maclockout.log" && bad "short nap logged something" || ok "short nap: nothing to wait for"
 kill $DPID 2>/dev/null; wait $DPID 2>/dev/null
 rm -f "$BIN/date"
+fi
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

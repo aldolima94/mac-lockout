@@ -73,7 +73,7 @@ passes() {
   return 0
 }
 
-# From Dec 7 2026: today's workout, the weekend workout, the Friday weigh-in,
+# From Dec 7 2026 (and the week's workouts from Jan 4 2027): today's workout, the weekend workout, the Friday weigh-in,
 # the reading gate and the evening brushes.
 checks() {
   local w
@@ -93,7 +93,9 @@ checks() {
       echo "Today's workout:  not yet ($w) by $(local_time "$(field today_check_at)")"
     fi
   fi
-  case "$(field weekend_workout)" in
+  [ -n "$(field week_text)" ] && echo "This week:        $(field week_text)"
+  [ -n "$(field weekend_text)" ] && echo "Weekend workout:  $(field weekend_text)"
+  [ -n "$(field week_text)" ] || case "$(field weekend_workout)" in
     exempt) echo "Weekend workout:  not needed (Friday $(field weight_friday) kg; last Friday $(field weight_last_friday) kg; goal $(field weight_goal_kg) kg)" ;;
     done)   echo "Weekend workout:  done" ;;
     due)    echo "Weekend workout:  DUE: a cardio workout (Friday $(field weight_friday) kg; last Friday $(field weight_last_friday) kg)" ;;
@@ -101,7 +103,8 @@ checks() {
   if [ "$(field weigh_in_needed)" = true ]; then
     [ -n "$(field weight_today)" ] && echo "Weigh-in today:   $(field weight_today) kg" || echo "Weigh-in today:   NOT yet: locked until today's weight reaches the server"
   fi
-  [ -n "$(field reading_week_minutes)" ] && echo "Reading (week):   $(hm "$(field reading_week_minutes)") of $(hm "$(field reading_needed_minutes)") needed for the weekend"
+  w="the weekend"; [ -n "$(field week_text)" ] && w=today
+  [ -n "$(field reading_week_minutes)" ] && echo "Reading (week):   $(hm "$(field reading_week_minutes)") of $(hm "$(field reading_needed_minutes)") needed for $w"
   [ -n "$(field brushes_today)" ] && echo "Brushes today:    $(field brushes_today) of $(field brushes_needed) by 20:00"
   [ -n "$(field last_cardio)" ] && echo "  last cardio     $(local_time "$(field last_cardio)")"
   return 0
@@ -115,6 +118,7 @@ weekend() {
   if [ "$(field weekend_limited)" != true ]; then return 0
   elif [ "$(field weekend_now)" = true ]; then
     echo "Weekend time:     $(hm "$(field weekend_left_minutes)") left (used $(hm "$(field weekend_used_minutes)") of $(hm "$(field weekend_total_minutes)"))"
+  elif [ "$(field weekend_flat)" = true ]; then echo "Weekend time:     $(hm "$(field weekend_total_minutes)") for Saturday and Sunday together"
   else echo "Weekend time:     $(hm "$(field weekend_total_minutes)") banked for the weekend of $(field weekend)"; fi
   return 0
 }
