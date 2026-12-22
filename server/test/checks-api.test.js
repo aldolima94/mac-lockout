@@ -84,9 +84,9 @@ test("a week under the daily checks, through the handlers", async () => {
   assert.equal(r.status, 200);
   clock.set(sp("2026-12-08 20:32")); await call("tick", { key: "c" });
   const ask = emails.findLast(e => /are you sure/.test(e.subject));
-  assert.match(ask.text, /counts as one workout \(cardio included\)/);
+  assert.match(ask.text, /counts as one workout \(cardio or lift, whichever you need\)/);
   const token = ask.text.match(/confirm\?t=(\S+)/)[1];
-  assert.match((await call("confirm", { query: { t: token } })).body, /counts as one workout \(cardio included\)/);
+  assert.match((await call("confirm", { query: { t: token } })).body, /counts as one workout \(cardio or lift, whichever you need\)/);
   await call("confirm", { method: "POST", body: { t: token, do: "confirm" } });
   assert.equal(field(await mac("2026-12-08 21:01"), "reason"), "workout_due");
   i = emails.length;

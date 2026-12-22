@@ -41,8 +41,8 @@ export default async function handler(req, res) {
 
   if (text) {
     const cmp = !friday ? "" : friday.friday !== r.reading.kg ? `\nThe first reading today (${friday.friday} kg) is the one that counts.`
-      : friday.underGoal ? `\nAt or under ${friday.goalKg} kg: no weekend workout needed.`
-      : friday.lost ? `\nDown from ${friday.lastFriday} kg last Friday: no weekend workout needed.`
+      : friday.underGoal ? `\nAt or under ${friday.goalKg} kg: the weekend needs no cardio for your weight.`
+      : friday.lost ? `\nDown from ${friday.lastFriday} kg last Friday: the weekend needs no cardio for your weight.`
       : friday.lastFriday !== null ? `\nNot below last Friday (${friday.lastFriday} kg): the weekend needs a cardio workout.`
       : `\nNo reading from last Friday to compare with: the weekend needs a cardio workout.`;
     res.setHeader("Content-Type", "text/plain; charset=utf-8");

@@ -8,13 +8,13 @@
 //       the Oral-B app opened or closed: the backup (lib/brushing.js).
 //
 // Re-sending the same days is fine: sessions starting within a minute of each other are the same one.
-// Add ?format=text (or "format": "text" in the body) for a short plain answer with your weekend time.
+// Add ?format=text (or "format": "text" in the body) for a short plain answer with your status.
 
 import { decide, inputsFrom } from "../lib/rules.js";
 import { mergeBrushes, brushAppEvent, BRUSH } from "../lib/brushing.js";
 import { sift, isOralB, countSources, newFlags } from "../lib/sources.js";
 import { flagged } from "../lib/messages.js";
-import { weekendText } from "../lib/weekend.js";
+import { afterText } from "../lib/status.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
 
 function parseCsv(text) {
@@ -83,6 +83,6 @@ export default async function handler(req, res) {
     unsourced.length && `${unsourced.length} ignored: no source. Update the Brushing Shortcut.`,
   ].filter(Boolean);
   return send(
-    [`Got ${found.length} brushing session${found.length === 1 ? "" : "s"} (${counted} of ${BRUSH.minMinutes}+ min).`, ...ignored].join("\n") + `\n\n${weekendText(d.weekend)}\n`,
+    [`Got ${found.length} brushing session${found.length === 1 ? "" : "s"} (${counted} of ${BRUSH.minMinutes}+ min).`, ...ignored].join("\n") + `\n\n${afterText(d)}\n`,
     { received: found.length, longEnough: counted, ignored: refused.length + unsourced.length, stored: brushes.length, weekend: d.weekend });
 }

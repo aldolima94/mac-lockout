@@ -9,6 +9,7 @@ import { weekendBank } from "./weekend.js";
 import { dailyBrushing } from "./brushing.js";
 import { allWorkouts } from "./lifts.js";
 import { skipState } from "./skips.js";
+import { weeklyChecks, V5_FROM } from "./week.js";
 import { dailyChecks, isWorkout, isCardio, nightStartMinFor, V4_FROM } from "./checks.js";
 export { MIN, HOUR, DAY, TIMEZONE, nyClock, fmtNY };
 
@@ -32,7 +33,7 @@ export const minDurationFor = start => (start < LONGER_WORKOUTS_FROM ? 20 : RULE
 export const BASELINE = {
   nightStartMinuteSP: { value: 23 * 60 + 30, stricter: "lower", min: 12 * 60 },  // nightly lockout starts, minutes after midnight São Paulo (23:30)
   nightEndHourSP:     { value: 6,  stricter: "higher", max: 12 },  // nightly lockout ends (São Paulo)
-  weightGoalKg:       { value: 85, stricter: "lower",  min: 40 },  // at or under this on Friday: no weekend workout needed
+  weightGoalKg:       { value: 85, stricter: "lower",  min: 40 },  // at or under this on Friday: no weekend cardio needed
   // Day passes (lib/passes.js). They only ever cover a workout.
   dayPassesMonthly:       { value: 4,  stricter: "lower",  min: 0 },    // per calendar month (NY); 0 = off
   dayPassAskMinutes:      { value: 30, stricter: "higher", max: 720 },  // request → "are you sure?" email
@@ -234,8 +235,8 @@ export function decide({ now, policyState, sessions: heart, override, devRecover
 
   let checks = null, comp, untilMs = null, workout;
   if (now >= V4_FROM) {
-    // The daily checks (lib/checks.js): a day pass is one workout.
-    checks = dailyChecks({ now, policy, sessions, passTimes: dayPassWorkouts(passes, passCtx), brushes, weights, reading, skip });
+    // The daily checks (lib/checks.js), and from Jan 4 the weekly rules (lib/week.js): a day pass is one workout.
+    checks = (now >= V5_FROM ? weeklyChecks : dailyChecks)({ now, policy, sessions, passTimes: dayPassWorkouts(passes, passCtx), brushes, weights, reading, skip });
     comp = checks.compliance;
     workout = { lastWorkout: checks.lastWorkout, lastCardio: checks.lastCardio, lastSatisfactoryWorkout: checks.lastWorkout };
   } else {
@@ -286,7 +287,7 @@ export function decide({ now, policyState, sessions: heart, override, devRecover
     nightly: night,
     compliance: comp,                                      // the workout rule, passes included
     workout,                                               // real workouts only
-    checks,                                                // from Dec 7: the daily checks (lib/checks.js); null before
+    checks,                                                // from Dec 7: lib/checks.js; from Jan 4: lib/week.js; null before
     brushing,                                              // the daily brushing rule (lib/brushing.js)
     skip: { active: skip.active && { ...skip.active, until: iso(skip.active.until) },   // lib/skips.js
       pending: skip.pending.map(p => ({ ...p, requestedAt: iso(p.requestedAt) })) },

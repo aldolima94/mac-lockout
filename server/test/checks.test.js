@@ -200,7 +200,7 @@ test("a day pass counts as one workout, cardio included, from when it activates"
   r = requestDayPass([], ctx(sp(`${MON} 20:00`)), { reason: "sick", compliance: { ...d.compliance, until: Date.parse(d.compliance.until) }, id: "a", token: "t" });
   assert.equal(r.error, undefined);
   const c = confirmDayPass(r.passes, ctx(sp(`${MON} 20:35`)), "t");
-  assert.match(c.message, /counts as one workout \(cardio included\) at Mon, Dec 7, 7:05 PM NY/);
+  assert.match(c.message, /counts as one workout \(cardio or lift, whichever you need\) at Mon, Dec 7, 7:05 PM NY/);
   assert.equal(c.pass.endsAt, c.pass.activatesAt);
   assert.equal(why(`${MON} 21:04`, { passes: c.passes }), "cardio_due");
   assert.equal(why(`${MON} 21:05`, { passes: c.passes }), "allowed");

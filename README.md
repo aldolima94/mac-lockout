@@ -6,25 +6,25 @@ One question: **is Randy permitted to use the MacBook right now?**
 workouts, brushing, weight, reading (iPhone Shortcuts), lifts (Hevy) → server decides → root daemon on the Mac enforces
 ```
 
-The server answers `GET /api/permission`. From **Mon Dec 7, 2026** (São Paulo; the [daily checks](#the-daily-checks-from-dec-7-2026)), it says no, with the first reason that applies:
+The server answers `GET /api/permission`. From **Mon Jan 4, 2027** (São Paulo; the [weekly rules](#the-weekly-rules-from-jan-4-2027)), it says no, with the first reason that applies:
 
 1. 23:30–06:00 São Paulo → `nightly_lockout`
 2. no brush yet today → `not_brushed_today`. See [Brushing](#brushing).
 3. a Friday, and no weight from today yet → `weight_not_logged`
-4. a weekday's workout was due at 20:00 and hasn't been done → `workout_due`, or `cardio_due` when it had to be cardio
-5. a Saturday or Sunday, no weight loss, and no cardio since Saturday 00:00 → `weekend_cardio_due`
-6. a Saturday or Sunday, and less than 1 h of Books reading since Monday → `reading_short`
+4. a weekday, and the week's reading is behind → `reading_short`
+5. a weekday, 11:00 or later, and no workout for today → `workout_due`
+6. a Saturday or Sunday, and a workout is owed → `weekend_workout_due`, or `weekend_cardio_due` when it has to be cardio
 7. 20:00 or later, and fewer than 2 brushes today → `evening_brush_missing`
 8. a Saturday or Sunday, and the weekend's MacBook time is used up → `weekend_time_used`
 9. otherwise → `{"allowed": true, "reason": null}`
 
 A [skip](#skips-and-workout-credits) your partner approved turns off 2–8 until it ends. The night always applies.
 
-Until Dec 6 the old rules run: 22:00 lockout, and a satisfactory workout (≥25 min, ≥5 min above 120 bpm) every 48 h (`workout_noncompliance`). That code is marked "until Dec 7" and can be deleted once Dec 7 has passed.
+Until Jan 3 the [daily checks](#the-daily-checks-dec-7-2026-to-jan-3-2027) run: a workout by 20:00, cardio every other weekday (`cardio_due`), and 1 h of reading before the weekend. The code for the rules before Dec 7 (48 h, `workout_noncompliance`) and for the daily checks can be deleted once Jan 4 has passed, except the helpers `lib/week.js` imports.
 
 The Mac daemon asks the server every 60 s. While the answer is no, whoever is logged in gets logged out, and logged out again after every new login. Nothing shuts the Mac down. An ALLOW is only good for its lease (≤15 min, and never past the moment the answer flips, like 20:00). If the daemon can't get a fresh ALLOW, it denies with `no_recent_allow`. The lease keeps running while the Mac sleeps, so after a sleep longer than the lease the Mac wakes with no ALLOW and Wi-Fi still joining (up to a minute on a new network or a phone hotspot). Then the daemon waits up to 90 s of awake time for the server before it starts the logout countdown, once per lost lease: closing and opening the lid again doesn't buy more time.
 
-**The 19:00 heads-up.** Between 19:00 and 20:00, if the evening check isn't met yet, the Mac shows a dialog once, e.g. "At 20:00 the Mac locks until you do a workout (30+ min) and brush your teeth (1 of 2 so far)."
+**Heads-ups.** In the hour before 11:00 (no workout yet) and before 20:00 (second brush missing), the Mac shows a dialog once, e.g. "At 11:00 the Mac locks until you do a workout (30+ min)."
 
 **Email safeguard.** If the Mac keeps reporting someone logged in while the answer is no, for more than 5 minutes, the server emails you, and again every 30 minutes while it continues.
 
@@ -32,7 +32,48 @@ The Mac daemon asks the server every 60 s. While the answer is no, whoever is lo
 
 **Stop alarm.** When the daemon is stopped (unloaded, or the Mac shuts down), it sends Healthchecks a "start" signal. The next time the daemon checks in, the server sends "success". If no success arrives within the check's grace time, Healthchecks alerts you. Sleep and a closed lid don't stop the daemon, so they never trigger it. A normal restart comes back in minutes. A shutdown that stays off longer than the grace time does trigger it.
 
-## The daily checks (from Dec 7, 2026)
+## The weekly rules (from Jan 4, 2027)
+
+All in `lib/week.js`, São Paulo time. What counts as a workout, as cardio and as a lift is unchanged: see [the daily checks](#the-daily-checks-dec-7-2026-to-jan-3-2027).
+
+**Weekdays: one workout by 11:00.** Without one, the Mac locks until you do any 30-minute workout, or a day pass activates.
+
+- **Two workouts a day count.** The first is today's, the second is tomorrow's. If yesterday's second already covered today, today's first is tomorrow's. You're never more than one day ahead.
+- **Sunday can cover Monday**, with a workout the weekend didn't need.
+- An evening workout is today's if today had none. So it unlocks tonight, but not tomorrow.
+- **A missed day is dropped at midnight.** You never owe two on one day. It does count against the week.
+
+**Reading: a running total.** The week's Apple Books minutes open the Mac each weekday. They count from **Friday 18:00** the week before.
+
+| to open the Mac on | Mon | Tue | Wed | Thu | Fri |
+|---|---|---|---|---|---|
+| read in total | 15 min | 30 min | 45 min | 60 min | 60 min |
+
+Read 17 minutes on Monday and Tuesday needs 13 more. Read an hour on Monday and the week is done. Reading after 18:00 on a Friday counts for both weeks.
+
+**The week: 5 workouts, at least 2 cardio and at least 2 lifts.** The fifth can be anything.
+
+- A lift from Hevy is a lift, whatever your heart rate was. Cardio next to it needs 30 minutes of its own.
+- A day pass or a skipped day fills whichever kind you need.
+- A second workout on any weekday counts, so you can make up a miss during the week.
+
+**The weekend.** You owe one workout for each one the week is short, plus a **cardio** unless Friday's weight is at or under 85 kg or lower than last Friday's.
+
+| you owe | Saturday | Sunday |
+|---|---|---|
+| nothing | open | open |
+| one | locked until you do it | open once it's done, on either day |
+| two or more | one workout opens it | one more opens it; a second one on Saturday does too |
+
+- Anything beyond two is forgiven.
+- Any workout will do. When the weight asks for a cardio, one of them has to be cardio.
+- There's no reading gate on the weekend, and the time is a flat [16 h](#weekend-time).
+
+**Unchanged:** the morning brush, two brushes by 20:00, Friday's weight, the 23:30 lockout, 4 day passes a month.
+
+**Skipped days** (approved by your partner) count as worked out and read: each one also takes 15 minutes off that week's reading. A skipped Friday with no weight logged doesn't cost you a weekend cardio.
+
+## The daily checks (Dec 7, 2026 to Jan 3, 2027)
 
 All in `lib/checks.js`, São Paulo time.
 
@@ -72,7 +113,9 @@ All in `lib/checks.js`, São Paulo time.
 
 ## Weekend time
 
-Saturday and Sunday (São Paulo) share **one pool**, earned that week (Monday–Sunday). There's no base: you start each weekend at 0, at most **16 h** across both days.
+**From the weekend of Jan 9–10, 2027:** a flat **16 h** for Saturday and Sunday together. Nothing to earn, and what's left on Sunday night is gone. Only use counts, and you can spend it all on Saturday.
+
+**Until Jan 3:** Saturday and Sunday (São Paulo) share **one pool**, earned that week (Monday–Sunday). There's no base: you start each weekend at 0, at most **16 h** across both days.
 
 | you do | weekend time |
 |---|---|
@@ -137,7 +180,7 @@ Blocked all the time: **x.com, twitter.com, ifood.com.br, ifood.com, rappi.com.b
 
 Passes cover **workouts only**. For anything else there's only a [skip](#skips-and-workout-credits), which your partner has to approve. There are no vacation passes: the rules apply on vacation too.
 
-**Day pass:** 4 per calendar month (New York time). From Dec 7 each one counts as **one workout, cardio included**, at the moment it activates: one weekday's workout, or the weekend's cardio. It never covers two. (Until then it covers the 48 h rule for 24 h.)
+**Day pass:** 4 per calendar month (New York time). From Dec 7 each one counts as **one workout, cardio or lift**, at the moment it activates: one weekday's workout, or one the weekend owes. It never covers two. (Until then it covers the 48 h rule for 24 h.)
 
 1. You request it from your phone, with a short reason. This only works while the Mac is **locked for a workout**. The answer says "the pass will unlock in about 1 hour".
 2. 30 minutes later you get an email: "are you sure?" The link in it opens a page with **Yes, I'm sure** / **No, cancel it**. It stays valid for 2 hours.
@@ -157,7 +200,7 @@ Your partner holds the **admin key**: rule changes and admin actions. You hold t
 
 **Escalation.** When you're out of workout compliance (a workout due and not done, no pass covering it; the weekend's cardio counts too):
 
-1. A **warning to you only**, at the first scheduler run after it started. From Dec 7 it waits 10 h, so a night you pay the same evening sends nothing; a missed 20:00 check with no workout since does, at 06:00 (`WARN_AFTER_HOURS_DAILY`). The missed night no longer locks the Mac by then, but it still counts here until you work out.
+1. A **warning to you only**, at the first scheduler run after it started. It waits 10 h (`WARN_AFTER_HOURS_DAILY`): a missed 11:00 with no workout since is a warning at 21:00. A missed day stops locking the Mac at midnight, but it still counts here until you work out.
 2. **24 h later:** an email to both of you. Yours is in English. His is in Portuguese, in his time zone. This repeats **every 24 h** until you're back.
 3. Back in compliance, by a workout or a pass that activates → he's told, if he was ever emailed.
 
@@ -170,7 +213,8 @@ The clock runs from when it started and never resets. The **first** day-pass req
 ```
 server/            Vercel project (root directory = server)
   lib/rules.js       the rules and ALL baselines. Pure functions; decide() is the whole decision.
-  lib/checks.js      the daily checks from Dec 7 2026: workouts, cardio, weigh-in, weekend, reading gate (pure)
+  lib/week.js        the weekly rules from Jan 4 2027: 11:00, the week's 5 workouts, reading, the weekend (pure)
+  lib/checks.js      the daily checks until Jan 3 2027, and what a workout, a cardio and a weigh-in are (pure)
   lib/lifts.js       Hevy lifts, and one list of all workouts (pure)
   lib/hevy.js        fetches the lifts from Hevy
   lib/sources.js     which data sources count, and what gets flagged (pure)
@@ -199,7 +243,7 @@ server/            Vercel project (root directory = server)
   api/admin          dev recovery override, reset workouts, test email (ADMIN_KEY)
   api/events         what happened and why (USER_KEY / ADMIN_KEY)
   test/              unit tests, end-to-end API tests, a simulated Mac run
-                     (npm test; bash test/simulate-mac.sh)
+                     (npm test; bash test/simulate-mac.sh, or its six parts side by side with PART and PORT)
 mac/
   maclockoutd.sh   the root daemon (launchd: com.randy.maclockout)
   maclockout       terminal status / mode CLI
@@ -226,7 +270,7 @@ These live in `lib/rules.js`. Only the admin key can change them: `/api/policy?k
 - Stricter takes effect immediately.
 - Looser, back toward the baseline, takes effect after 72 h.
 - Past the baseline is refused.
-- Fixed (not settings): 30-minute workouts, 10 minutes above 120 bpm for cardio, the 20:00 check, 2 evening brushes and the 1 h reading gate (top of `lib/checks.js`); the confirm link lasts 2 h (`CONFIRM_WINDOW_MIN` in `lib/passes.js`); the escalation timings 0 h / 24 h / every 24 h / 1 h lead (top of `lib/escalation.js`).
+- Fixed (not settings): 30-minute workouts, 10 minutes above 120 bpm for cardio, 2 brushes by 20:00 (top of `lib/checks.js`); the 11:00 deadline, 5 workouts with 2 cardio and 2 lifts, and 15 minutes of reading a day (top of `lib/week.js`); the confirm link lasts 2 h (`CONFIRM_WINDOW_MIN` in `lib/passes.js`); the escalation timings 0 h / 24 h / every 24 h / 1 h lead (top of `lib/escalation.js`).
 
 ---
 
@@ -324,12 +368,13 @@ All pass actions go to `https://APP.vercel.app/api/pass` with your **USER_KEY**.
 The status (no `action`) shows today's checks and ends with your weekend time, e.g.:
 
 ```
-Today's workout: NOT yet: cardio (30+ min, 10+ above 120 bpm) by Wed 20:00
+Today's workout: NOT yet: any workout (30+ min) by Wed 11:00
+This week: 2 of 5 workouts (1 cardio, 1 lift). Still needed: 3, including 1 cardio and 1 lift
+Reading this week: 48m of 45m for today: done
 Brushing today: 1 of 2 by 20:00
 Morning brush: done (Wed, Dec 9, 6:02 AM NY)
 Day passes: 4 of 4 left this month
-Weekend time banked for the weekend of Sat, Dec 12: 9h 30m (at most 16h)
-  9h off the Mac + 30m reading
+Weekend time: 16h for Sat, Jan 16 and Sunday together
 ```
 
 ### 4b. Brushing Shortcut
@@ -350,7 +395,7 @@ Brushing reaches the server from Apple Health. Only sessions logged by Oral-B co
    - Request Body **JSON**: `brushes_csv` = *Combined Text*, `format` = `text`
 5. **Show Result**.
 
-It answers e.g. `Got 2 brushing sessions (2 of 2+ min).` followed by your weekend time. Re-sending the same days is harmless. Make it run by itself. The Mac waits for each day's first brush, and from Dec 7 for the second one from 20:00, so it should run soon after you brush:
+It answers e.g. `Got 2 brushing sessions (2 of 2+ min).` followed by your status. Re-sending the same days is harmless. Make it run by itself. The Mac waits for each day's first brush, and from Dec 7 for the second one from 20:00, so it should run soon after you brush:
 
 - **Automation → App → Oral-B → Is Closed**, **Run Immediately**. This is the one that matters: the evening brush only counts once it has been sent. Two steps:
   1. **Get Contents of URL**: `https://APP.vercel.app/api/brush`, **POST**, header `Authorization` = `Bearer PHONE_KEY`, Request Body **JSON** `event` = `close` (the backup).
@@ -500,7 +545,17 @@ To run it again: `/api/admin?key=ADMIN_KEY&action=reset-workouts`.
 - Before it activates, open the same link again and tap **Cancel it**. Status shows `4 of 4 left this month`, and `/api/events` shows `pass-day` → `pass-confirm` → `pass-cancel`.
 - Do a workout to get back in compliance.
 
-## Shipping lifts, sources and skips (rules v5, phase 1)
+## Shipping the weekly rules (rules v5, phase 2)
+
+No new environment variables or Shortcuts. Nothing changes until **Mon Jan 4, 2027, 00:00 São Paulo**.
+
+1. **Connect Hevy** ([4e](#4e-hevy)) if you haven't: from Jan 4 the week needs 2 lifts.
+2. **Check the date** before merging: `V5_FROM_DAY` in `lib/week.js` must be a Monday after the merge. Merging after Sun Jan 3 → move it to the next Monday.
+3. **Read on the weekend before:** reading from Fri Jan 1, 18:00 counts toward Monday's 15 minutes, and a workout on Sun Jan 3 covers Monday.
+4. **Mac:** `sudo ./install.sh` from the `mac` folder, so `maclockout` shows the week and what the weekend owes. The lock itself doesn't need it.
+5. On Jan 4, `/api/pass?key=USER_KEY&format=text` shows `This week: 0 of 5 workouts …` (or 1, with Sunday's).
+
+## Shipping lifts, sources and skips (rules v5, phase 1; merged Dec 22, 2026)
 
 The rules change as soon as it's merged; there's no start date to check. The 20:00 check and cardio every other weekday stay as they are.
 

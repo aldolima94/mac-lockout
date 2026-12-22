@@ -8,6 +8,7 @@ import { decide, inputsFrom, trackInUse } from "../lib/rules.js";
 import { trackUsage } from "../lib/usage.js";
 import { summaryForApi } from "../lib/passes.js";
 import { inUse as inUseMail } from "../lib/messages.js";
+import { weekText, weekendWorkoutText } from "../lib/status.js";
 import { iso } from "../lib/time.js";
 import { BLOCKED_SITES, ALLOWED_BROWSERS, ADULT_FILTER } from "../lib/sites.js";
 import { redis, K, hasKey, deny, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
@@ -115,13 +116,17 @@ function toText(d) {
     ["brushes_needed", c?.evening.needed],
     ["weigh_in_needed", c?.weighIn.needed],
     ["weight_today", c?.weighIn.kg],
-    ["weekend_workout", !c?.weekend ? "" : c.weekend.weight.exempt ? "exempt" : c.weekend.done ? "done" : "due"],
+    ["weekend_workout", !c?.weekend ? "" : c.v5 ? (!c.weekend.owed ? "exempt" : c.weekend.due ? "due" : "done") : c.weekend.weight.exempt ? "exempt" : c.weekend.done ? "done" : "due"],
     ["weight_friday", c?.weekend?.weight.friday],
     ["weight_last_friday", c?.weekend?.weight.lastFriday],
     ["weight_goal_kg", d.policy.weightGoalKg],
     ["reading_week_minutes", c?.readingGate?.minutes],
     ["reading_needed_minutes", c?.readingGate?.needed],
-    // A heads-up the Mac shows once (19:00–20:00 when the evening check isn't met yet).
+    // From Jan 4 2027: the weekly rules (lib/week.js), as text.
+    ["week_text", c?.v5 ? weekText(c.week) : ""],
+    ["weekend_text", c?.v5 && c.weekend ? weekendWorkoutText(c.weekend) : ""],
+    ["weekend_flat", d.weekend.flat],
+    // A heads-up the Mac shows once, up to an hour before a check that isn't met yet.
     ["notice", c?.notice],
     ["day_passes_left", day.leftThisMonth],
     ["day_passes_per_month", day.perMonth],

@@ -161,7 +161,7 @@ export function confirmDayPass(passes, ctx, token) {
   return {
     passes: replace(passes, p, q), pass: q,
     message: v4
-      ? `Confirmed. Your day pass counts as one workout (cardio included) at ${fmtNY(activatesAt)}. You can still cancel it until then.`
+      ? `Confirmed. Your day pass counts as one workout (cardio or lift, whichever you need) at ${fmtNY(activatesAt)}. You can still cancel it until then.`
       : `Confirmed. Your day pass activates ${fmtNY(activatesAt)} and lasts until ${fmtNY(q.endsAt)}. You can still cancel it until it activates.`,
   };
 }
