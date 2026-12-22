@@ -87,11 +87,11 @@ export function allWorkouts(sessions = [], lifts = [], skips = []) {
     }
     if (!cut) { real.push(s); continue; }
     for (const [a, b] of pieces) {
-      const p = { start: new Date(a).toISOString(), end: new Date(b).toISOString(), durationMin: round1((b - a) / MIN), elevatedMin: round1(elevatedBetween(s, a, b)) };
+      const p = { start: new Date(a).toISOString(), end: new Date(b).toISOString(), durationMin: round1((b - a) / MIN), elevatedMin: round1(elevatedBetween(s, a, b)), ...(s.kind && { kind: s.kind }) };
       if (isWorkout(p)) real.push(p);
     }
   }
-  for (const x of L) real.push({ start: x.l.start, end: x.l.end, durationMin: x.l.durationMin, elevatedMin: round1(x.elevated), lift: true, title: x.l.title });
+  for (const x of L) real.push({ start: x.l.start, end: x.l.end, durationMin: x.l.durationMin, elevatedMin: round1(x.elevated), lift: true, id: x.l.id, title: x.l.title });
 
   // A credited workout that turns up after all replaces its credit.
   const credits = creditsOf(skips).filter(c => realOn(real, c.at) <= c.known).map(c => {
