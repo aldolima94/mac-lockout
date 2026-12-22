@@ -1,11 +1,14 @@
 // POST /api/workout — the iPhone Shortcut sends recent heart-rate readings here.
 // Key: PHONE_KEY.  Body: { "samples_csv": "2026-09-30T18:44:05-03:00,103,Randy's Apple Watch\n..." }
 //   (one reading per line: time,bpm,source)  or  { "samples": [{ t, bpm, source }] }
+//   "kind": "Run" (optional) names your latest cardio, for the workout history. It can come
+//   alone, after the readings: { "kind": "Run" }. It changes nothing about what counts.
 // Only readings from the Watch count (lib/sources.js). If others would have made a
 // workout, you and your partner get an email.
 
 import { detectSessions, mergeSessions, decide, inputsFrom } from "../lib/rules.js";
 import { isWorkout } from "../lib/checks.js";
+import { nameLatest } from "../lib/history.js";
 import { sift, isWatch, countSources, newFlags } from "../lib/sources.js";
 import { flagged } from "../lib/messages.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
@@ -27,6 +30,12 @@ export default async function handler(req, res) {
   const now = Date.now();
 
   const st = await loadState();
+  if (body.kind && !samples.length) {
+    const r = nameLatest(st.sessions, body.kind, now);
+    if (r.named) await redis().set(K.sessions, r.sessions);
+    await logEvent({ type: "workout-kind", kind: r.kind, workout: r.named });
+    return res.status(200).json(r.named ? { named: r.named, kind: r.kind } : { error: "no cardio in the last 24 hours to name" });
+  }
   const before = decide(inputsFrom(st, { now, devRecovery: devRecovery() }));
 
   const prevSince = st.sources?.heart ?? null;
@@ -34,7 +43,8 @@ export default async function handler(req, res) {
   if (since !== prevSince) await redis().set(K.sources, { ...st.sources, heart: since });
 
   const found = detectSessions(kept);
-  const sessions = mergeSessions(st.sessions, found, now);
+  let sessions = mergeSessions(st.sessions, found, now);
+  if (body.kind) sessions = nameLatest(sessions, body.kind, now).sessions;
   await redis().set(K.sessions, sessions);
   await redis().set(K.phoneLast, now);
 

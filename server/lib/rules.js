@@ -126,14 +126,19 @@ export const isSatisfactory = s =>
   s.durationMin >= minDurationFor(Date.parse(s.start)) && s.elevatedMin >= RULE.minElevatedMin;
 
 // The phone re-sends overlapping windows, so the same workout arrives more than
-// once. Sessions starting within 2 minutes of each other are the same one; keep
-// the longer version. Drop anything older than 90 days.
+// once, and a late re-send only has the end of it (the start is no longer in the
+// Shortcut's window). Sessions that overlap, or start within 2 minutes of each other,
+// are the same one; keep the longest version. Drop anything older than 90 days.
+// Stored sessions go through it too, so copies saved before this rule disappear.
 export function mergeSessions(existing, found, now) {
-  const all = [...existing];
-  for (const s of found) {
-    const i = all.findIndex(x => Math.abs(Date.parse(x.start) - Date.parse(s.start)) < 2 * MIN);
-    if (i === -1) all.push(s);
-    else if (s.durationMin >= all[i].durationMin) all[i] = s;
+  const same = (x, s) => Math.abs(Date.parse(x.start) - Date.parse(s.start)) < 2 * MIN ||
+    (Date.parse(x.start) < Date.parse(s.end) && Date.parse(s.start) < Date.parse(x.end));
+  let all = [];
+  for (const s of [...existing, ...found]) {
+    const copies = all.filter(x => same(x, s));
+    if (copies.some(x => x.durationMin > s.durationMin)) continue;
+    const kind = s.kind ?? copies.find(x => x.kind)?.kind;   // "Run", if you said so
+    all = [...all.filter(x => !copies.includes(x)), kind ? { ...s, kind } : s];
   }
   return all
     .filter(x => now - Date.parse(x.end) < 90 * DAY)

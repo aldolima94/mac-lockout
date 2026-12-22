@@ -213,6 +213,7 @@ The clock runs from when it started and never resets. The **first** day-pass req
 ```
 server/            Vercel project (root directory = server)
   lib/rules.js       the rules and ALL baselines. Pure functions; decide() is the whole decision.
+  lib/history.js     your workout history, for the Google Sheet (pure)
   lib/week.js        the weekly rules from Jan 4 2027: 11:00, the week's 5 workouts, reading, the weekend (pure)
   lib/checks.js      the daily checks until Jan 3 2027, and what a workout, a cardio and a weigh-in are (pure)
   lib/lifts.js       Hevy lifts, and one list of all workouts (pure)
@@ -241,7 +242,7 @@ server/            Vercel project (root directory = server)
   api/tick           the scheduler, every 5 min (CRON_KEY)
   api/policy         view (USER_KEY) / change (ADMIN_KEY) restrictions
   api/admin          dev recovery override, reset workouts, test email (ADMIN_KEY)
-  api/events         what happened and why (USER_KEY / ADMIN_KEY)
+  api/events         what happened and why; ?view=history: workouts and weights for the Sheet (USER_KEY / ADMIN_KEY)
   test/              unit tests, end-to-end API tests, a simulated Mac run
                      (npm test; bash test/simulate-mac.sh, or its six parts side by side with PART and PORT)
 mac/
@@ -249,6 +250,7 @@ mac/
   maclockout       terminal status / mode CLI
   install.sh       sudo ./install.sh URL MAC_KEY
   dev-remove.sh    development only
+sheet/workout-history.gs     the script inside your workout history Google Sheet
 tools/send-test-workout.sh   fake readings through the real /api/workout path
 existing-work/     the old Mac Lockout + Workout Gate code, for reference
 ```
@@ -330,6 +332,13 @@ Each run pings the scheduler check. It sends `/fail` if anything went wrong, inc
 In **Report Workout → Get Contents of URL**, change the URL to `https://APP.vercel.app/api/workout`. If you made a new `PHONE_KEY`, also set the `Authorization` header to `Bearer PHONE_KEY`.
 
 **Send the source.** In the **Text** action that builds each line (date, comma, value), add a comma and then the sample's source: insert the variable **Repeat Item**, tap it, and pick **Source**. Each line then looks like `2026-12-23T07:00:05-03:00,131,Randy's Apple Watch`. Run it once: the answer should have no `ignored` line.
+
+**Name the cardio (optional, for the [workout history](#4f-workout-history-in-a-google-sheet)).** At the very end of the Shortcut, after the notification, add:
+
+1. **Choose from List**, with a list like Run, Bike, Walk, Swim, Elliptical.
+2. **Get Contents of URL**: the same URL, **POST** and `Authorization` header, Request Body **JSON** `kind` = *Chosen Item*.
+
+It names your latest cardio of the last 24 hours. The readings are already sent by then, so skipping the question changes nothing about what counts.
 
 > Workout Gate's server stops receiving workouts once the Shortcut points here. If you still want it to get them, add a second **Get Contents of URL** action to the Shortcut.
 
@@ -448,6 +457,29 @@ Needs Hevy Pro. Once:
 3. Run it and paste the key. It answers e.g. `Hevy connected. Lifts on record: 6. The last one: Push, …`.
 
 The server tries the key with Hevy first and only keeps one that works. The key is stored in the database, never in the event log. To change it, run the Shortcut again. After a move to a fresh database, send it again.
+
+### 4f. Workout history in a Google Sheet
+
+`sheet/workout-history.gs` is a script that lives in a Google Sheet of yours and fills it every hour: lifts with every set from Hevy, cardio and body weight from this server. Nothing in it affects the Mac.
+
+1. In your **personal** Google account, make a blank Sheet ([sheets.new](https://sheets.new)).
+2. **Extensions → Apps Script**. Delete what's there, paste all of `sheet/workout-history.gs`, and save.
+3. Reload the Sheet. A **Workouts** menu appears after a few seconds. Choose **Workouts → Set up**.
+4. Google asks for permission. It's your own script, so it warns that the app isn't verified: **Advanced → Go to … (unsafe) → Allow**. Then choose **Workouts → Set up** again.
+5. Paste your Hevy API key, then your status link (`https://APP.vercel.app/api/pass?key=USER_KEY`).
+
+| tab | one row per |
+|---|---|
+| Summary | week, and next to it one per exercise with your best weight |
+| Workouts | workout: times, type, total kg, minutes above 120 bpm. "Counted" = long enough to be a workout for the Mac |
+| Sets | set, warm-ups included |
+| Body weight | reading |
+
+- **Add your own columns** (notes, how it felt) to the right of a table; they move with their row. Don't move the script's columns: it stops and says so. Summary is rewritten every time.
+- The server only keeps cardio for 90 days and weights for 120. What's in the Sheet stays. A workout you edit or delete in Hevy changes in the Sheet too.
+- Cardio next to a lift has no top heart rate, and neither does the lift.
+- If an update fails, Google emails you. **Workouts → Update now** shows what's wrong.
+- The keys are in your own script properties, not in the Sheet. Don't give anyone edit access: an editor could change the script.
 
 ### 5. Mac
 
