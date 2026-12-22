@@ -2,8 +2,9 @@
 // The daily checks (rules v4, from Mon Dec 7 2026). Pure: no Redis, no clock reads.
 // All times are São Paulo.
 //
-// Workouts (heart-rate sessions from the Watch, lib/rules.js detectSessions):
-//   • a workout lasts at least 30 minutes, of any kind (lifting counts);
+// Workouts (heart-rate sessions from the Watch, lib/rules.js detectSessions; lifts
+// from Hevy and credited workouts, lib/lifts.js):
+//   • a workout lasts at least 30 minutes, of any kind;
 //   • a cardio workout also has at least 10 of those minutes above 120 bpm.
 //
 // Weekdays: each weekday needs one workout of its own.
@@ -12,19 +13,19 @@
 //     until you do one.
 //   • One workout counts for one weekday. A workout after 20:00 first pays for
 //     that night if it was missed; otherwise it counts for the next weekday.
-//   • A missed night can be paid until the next weekday's 20:00 check (Friday's
-//     until Monday 20:00); after that it's dropped: the lockout was its cost.
+//   • A missed night can be paid until midnight. Then it's dropped: the lockout
+//     was its cost. You never owe two workouts on one day.
 //   • Cardio every other weekday: a weekday whose previous weekday (Monday:
 //     Friday) had no cardio needs a cardio workout. Weekend workouts never count
 //     as Monday's cardio, but one after Sunday 20:00 is Monday's workout.
 //   • A day pass counts as one workout, cardio included, from when it activates.
+//   • A weekday covered by a skip (lib/skips.js) counts as worked out, cardio included.
 //
 // Every day: two brushes by 20:00 (the morning brush is lib/brushing.js).
 // Fridays: the Mac stays locked until today's weight reaches the server.
 // Weekends (Sat and Sun):
 //   • a cardio workout started Saturday 00:00 or later, unless this Friday's
-//     weight is at or under the goal (85 kg) or below last Friday's. The same
-//     workout may also pay a missed Friday night: one workout, not two.
+//     weight is at or under the goal (85 kg) or below last Friday's.
 //   • reading gate: the week's Apple Books reading (since Monday 00:00, the
 //     weekend included) must reach 1 h.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -55,19 +56,20 @@ const isWeekday = n => { const w = weekdayOf(n); return w >= 1 && w <= 5; };
 const prevWeekday = n => (weekdayOf(n) === 1 ? n - 3 : n - 1);
 const nextWeekday = n => (weekdayOf(n) === 5 ? n + 3 : n + 1);
 
-// Finished workouts and day passes, oldest end first: { start, end, cardio, via }.
+// Finished workouts and day passes, oldest end first: { start, end, cardio, lift, via }.
 // passTimes: when each spent day pass activated (lib/passes.js dayPassWorkouts).
 export function workoutItems(now, sessions = [], passTimes = []) {
   const real = (sessions || []).filter(isWorkout)
-    .map(s => ({ start: Date.parse(s.start), end: Date.parse(s.end), cardio: isCardio(s), via: "workout" }))
+    .map(s => ({ start: Date.parse(s.start), end: Date.parse(s.end), cardio: isCardio(s), lift: Boolean(s.lift), via: s.credit ? "credit" : "workout" }))
     .filter(x => !isNaN(x.start) && !isNaN(x.end) && x.end <= now);
   const passes = (passTimes || []).filter(t => t <= now).map(t => ({ start: t, end: t, cardio: true, via: "day_pass" }));
   return [...real, ...passes].sort((a, b) => a.end - b.end);
 }
 
 // Every weekday from Dec 7 (at most 3 weeks back) to today, and what paid for it.
-// → [{ day, windowStart, deadline, payableUntil, needsCardio, paid: { at, via, cardio } | null }]
-export function weekdayDues(now, items) {
+// skipDays: Map of day number → when a skip covering it was approved (lib/skips.js).
+// → [{ day, windowStart, deadline, payableUntil, needsCardio, paid: { at, via, cardio, lift } | null }]
+export function weekdayDues(now, items, skipDays = new Map()) {
   const today = spDayNumber(now);
   const used = new Set();
   const out = [];
@@ -76,8 +78,13 @@ export function weekdayDues(now, items) {
     if (!isWeekday(d)) continue;
     // The first weekday looked at: did its previous weekday have any cardio?
     if (prevCardio === null) prevCardio = items.some(x => x.cardio && spDayNumber(x.end) === prevWeekday(d));
-    const windowStart = spAt(d - 1, CHECK_HOUR), deadline = spAt(d, CHECK_HOUR), payableUntil = spAt(nextWeekday(d), CHECK_HOUR);
+    const windowStart = spAt(d - 1, CHECK_HOUR), deadline = spAt(d, CHECK_HOUR), payableUntil = spAt(d + 1);
     const needsCardio = !prevCardio;
+    if (skipDays.has(d)) {
+      prevCardio = true;
+      out.push({ day: d, windowStart, deadline, payableUntil, needsCardio, paid: { at: skipDays.get(d), via: "skip", cardio: true, lift: false } });
+      continue;
+    }
     const eligible = items.map((x, i) => ({ x, i }))
       .filter(({ x, i }) => !used.has(i) && x.end > windowStart && x.end < payableUntil && (!needsCardio || x.cardio));
     // On time: prefer a cardio (it covers tomorrow's cardio too). Late: the first one unlocks soonest.
@@ -85,9 +92,21 @@ export function weekdayDues(now, items) {
     if (pick) used.add(pick.i);
     prevCardio = pick ? pick.x.cardio : false;
     out.push({ day: d, windowStart, deadline, payableUntil, needsCardio,
-      paid: pick ? { at: pick.x.end, via: pick.x.via, cardio: pick.x.cardio } : null });
+      paid: pick ? { at: pick.x.end, via: pick.x.via, cardio: pick.x.cardio, lift: pick.x.lift } : null });
   }
   return out;
+}
+
+// For the partner's emails: missed days are dropped at midnight, but he should
+// still hear about them. The clock runs from the first missed check of an unbroken
+// run of missed weekdays, until you work out (or a pass or a skip counts).
+export function missedSince(now, dues, items) {
+  let since = null;
+  for (const d of dues.filter(d => d.deadline <= now).reverse()) {
+    if (d.paid) break;
+    since = d.deadline;
+  }
+  return since !== null && items.some(x => x.end > since) ? null : since;
 }
 
 // ── weight ───────────────────────────────────────────────────────────────────
@@ -128,12 +147,13 @@ export function readWeight({ kg, at, now, weights, force = false }) {
 
 // ── everything at once ───────────────────────────────────────────────────────
 
-// inputs: { now, policy, sessions, passTimes, brushes, weights, reading }  (now ≥ V4_FROM)
-export function dailyChecks({ now, policy, sessions = [], passTimes = [], brushes = [], weights = [], reading = null }) {
+// inputs: { now, policy, sessions, passTimes, brushes, weights, reading, skip }  (now ≥ V4_FROM)
+// skip: skipState() from lib/skips.js. While one is in force nothing here locks the Mac.
+export function dailyChecks({ now, policy, sessions = [], passTimes = [], brushes = [], weights = [], reading = null, skip = null }) {
   const today = spDayNumber(now), wd = weekdayOf(today), monday = mondayOf(today);
   const { h } = spClock(now);
   const items = workoutItems(now, sessions, passTimes);
-  const dues = weekdayDues(now, items);
+  const dues = weekdayDues(now, items, skip?.days);
   const open = dues.find(d => !d.paid && d.deadline <= now && now < d.payableUntil) || null;
   const todayDue = isWeekday(today) ? dues.find(d => d.day === today) || null : null;
   const checkAt = spAt(today, CHECK_HOUR);
@@ -180,6 +200,7 @@ export function dailyChecks({ now, policy, sessions = [], passTimes = [], brushe
   if (weekend?.due) locks.push({ reason: "weekend_cardio_due", since: weekend.from });
   if (readingGate && !readingGate.met) locks.push({ reason: "reading_short" });
   if (!evening.met) locks.push({ reason: "evening_brush_missing" });
+  if (skip?.active) locks.length = 0;
 
   // The workout rule, for passes and the partner's emails: a workout due and not done.
   const workoutLock = locks.find(l => ["workout_due", "cardio_due", "weekend_cardio_due"].includes(l.reason));
@@ -189,9 +210,15 @@ export function dailyChecks({ now, policy, sessions = [], passTimes = [], brushe
     ? { compliant: false, until: iso(workoutLock.since), via: null }
     : { compliant: true, until: iso(nextCheck), via: (todayDue?.paid || weekend?.done || lastPaid)?.via ?? "workout" };
 
+  // What the partner's emails go by (lib/escalation.js): locked for a workout now, or
+  // no workout since a missed day.
+  const missed = missedSince(now, dues, items);
+  const owedSince = skip?.active ? null : missed ?? (workoutLock ? workoutLock.since : null);
+  const escalation = { compliant: owedSince === null, since: iso(owedSince), via: compliance.via ?? items.at(-1)?.via ?? null };
+
   // The heads-up an hour before the evening check (only while nothing locks the Mac).
   let notice = null;
-  if (!locks.length && h >= NOTICE_HOUR && now < checkAt) {
+  if (!locks.length && !skip?.active && h >= NOTICE_HOUR && now < checkAt) {
     const missing = [];
     if (todayDue && !todayDue.paid) missing.push(todayDue.needsCardio
       ? `do a cardio workout (${WORKOUT.minMinutes}+ min, ${WORKOUT.cardioElevatedMinutes}+ of them above 120 bpm)`
@@ -200,14 +227,16 @@ export function dailyChecks({ now, policy, sessions = [], passTimes = [], brushe
     if (missing.length) notice = `At 20:00 the Mac locks until you ${missing.join(" and ")}.`;
   }
 
-  const lastWorkout = items.filter(x => x.via === "workout").at(-1) || null;
-  const lastCardio = items.filter(x => x.via === "workout" && x.cardio).at(-1) || null;
+  const done = items.filter(x => x.via !== "day_pass");
+  const lastWorkout = done.at(-1) || null;
+  const lastCardio = done.filter(x => x.cardio).at(-1) || null;
   return {
     locks,
     compliance,
+    escalation,
     today: todayDue && {
       day: dayKey(todayDue.day), checkAt: iso(todayDue.deadline), needsCardio: todayDue.needsCardio,
-      paid: todayDue.paid && { at: iso(todayDue.paid.at), via: todayDue.paid.via, cardio: todayDue.paid.cardio },
+      paid: todayDue.paid && { at: iso(todayDue.paid.at), via: todayDue.paid.via, cardio: todayDue.paid.cardio, lift: todayDue.paid.lift },
     },
     open: open && { day: dayKey(open.day), since: iso(open.deadline), needsCardio: open.needsCardio, payableUntil: iso(open.payableUntil) },
     weekend: weekend && { ...weekend, from: iso(weekend.from), done: weekend.done && { at: iso(weekend.done.at), via: weekend.done.via } },

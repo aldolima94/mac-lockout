@@ -71,7 +71,7 @@ test("a week under the daily checks, through the handlers", async () => {
   assert.equal(field(t, "due_since"), "2026-12-08T23:00:00.000Z");
   clock.set(sp("2026-12-08 20:01"));
   let s = (await call("pass", { key: "u", query: { format: "text" } })).body;
-  assert.match(s, /^Workout: LOCKED since Tue 20:00: a workout is due \(pay it by Wed 20:00, or it's dropped\)$/m);
+  assert.match(s, /^Workout: LOCKED since Tue 20:00: a workout is due \(pay it by Wed 00:00, or it's dropped\)$/m);
   assert.match(s, /^Today's workout: NOT yet: any workout \(30\+ min\) by Tue 20:00$/m);
   assert.match(s, /^Brushing today: 2 of 2$/m);
   assert.match(s, /^Day passes: 4 of 4 left this month$/m);
@@ -132,7 +132,7 @@ test("a week under the daily checks, through the handlers", async () => {
   assert.equal(field(t, "reason"), "reading_short");
   assert.equal(field(t, "reading_week_minutes"), "0");
   clock.set(sp("2026-12-12 09:10")); await call("read", { key: "p", body: { event: "open" } });
-  clock.set(sp("2026-12-12 10:11")); await call("read", { key: "p", body: { event: "close" } });
+  clock.set(sp("2026-12-12 10:11") + 5000); await call("read", { key: "p", body: { event: "close" } });
   t = await mac("2026-12-12 10:12");
   assert.equal(field(t, "allowed"), "true");
   assert.equal(field(t, "weekend_workout"), "done");
@@ -157,8 +157,9 @@ test("a day missed and never paid: your warning the next morning, the partner af
     "partner: Randy está sem treinar",
   ]);
   const warn = emails.find(e => /out of workout compliance/.test(e.subject));
-  assert.match(warn.text, /A workout was due Mon, Dec 7, 6:00 PM NY and hasn't been done/);
+  assert.match(warn.text, /A workout was due Mon, Dec 7, 6:00 PM NY and you haven't done one since/);
   assert.match(emails.at(-1).text, /treinar todo dia útil \(segunda a sexta\)/);
+  // Missed days don't lock the next morning, but the partner still hears about them.
   // A cardio pays the (Tuesday) check that's open → back on track; the partner is told.
   i = emails.length;
   await workout("2026-12-08 21:30");

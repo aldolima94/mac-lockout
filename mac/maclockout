@@ -77,13 +77,16 @@ passes() {
 # the reading gate and the evening brushes.
 checks() {
   local w
+  [ -n "$(field skip_until)" ] && echo "Skip:             approved until $(local_time "$(field skip_until)"): only the nightly lockout applies"
+  [ -n "$(field skip_pending)" ] && echo "Asked partner:    waiting for an answer ($(field skip_pending))"
   if [ -n "$(field due_since)" ]; then
     w="a workout"; [ "$(field due_cardio)" = true ] && w="a cardio workout"
     echo "Workout:          DUE since $(local_time "$(field due_since)"): $w (locked until it's done)"
   fi
   if [ -n "$(field today_check_at)" ]; then
     if [ -n "$(field today_workout_at)" ]; then
-      w=workout; [ "$(field today_workout_cardio)" = true ] && w=cardio; [ "$(field today_workout_via)" = day_pass ] && w="day pass"
+      w=workout; [ "$(field today_workout_cardio)" = true ] && w=cardio; [ "$(field today_workout_lift)" = true ] && w=lift
+      case "$(field today_workout_via)" in day_pass) w="day pass" ;; skip) w=skip ;; credit) w="credited by your partner" ;; esac
       echo "Today's workout:  done $(local_time "$(field today_workout_at)") ($w)"
     else
       w="any workout, 30+ min"; [ "$(field today_needs_cardio)" = true ] && w="cardio: 30+ min, 10+ above 120 bpm"

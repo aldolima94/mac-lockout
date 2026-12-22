@@ -106,6 +106,7 @@ function toText(d) {
     ["today_workout_at", c?.today?.paid?.at],
     ["today_workout_via", c?.today?.paid?.via],
     ["today_workout_cardio", c?.today?.paid?.cardio],
+    ["today_workout_lift", c?.today?.paid?.lift],
     ["due_since", c?.open?.since],
     ["due_cardio", c?.open?.needsCardio],
     ["due_until", c?.open?.payableUntil],
@@ -129,6 +130,9 @@ function toText(d) {
     ["day_pass_activates_at", day.current?.activatesAt],
     ["day_pass_ends_at", day.current?.endsAt],
     ["next_pass_needs_workout_after", d.passes.nextPassNeedsWorkoutAfter],
+    // A skip your partner approved, and requests still unanswered (lib/skips.js).
+    ["skip_until", d.skip.active?.until],
+    ["skip_pending", d.skip.pending.map(p => p.kind).join(" ")],
     ["brush_daily", d.brushing.active],
     ["brush_daily_from", d.brushing.from],
     ["brushed_today", d.brushing.brushed],

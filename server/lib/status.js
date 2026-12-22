@@ -6,7 +6,7 @@ import { weekendText } from "./weekend.js";
 import { WORKOUT } from "./checks.js";
 
 const at = iso => fmtSP(Date.parse(iso));
-const kind = cardio => (cardio ? "cardio" : "workout");
+const kind = p => ({ day_pass: "day pass", skip: "skip", credit: "credited by your partner" })[p.via] || (p.lift ? "lift" : p.cardio ? "cardio" : "workout");
 
 export function checksLines(c) {
   const out = [];
@@ -17,7 +17,7 @@ export function checksLines(c) {
   if (c.today) {
     const t = c.today;
     out.push(t.paid
-      ? `Today's workout: done ${at(t.paid.at)} (${t.paid.via === "day_pass" ? "day pass" : kind(t.paid.cardio)})`
+      ? `Today's workout: done ${at(t.paid.at)} (${kind(t.paid)})`
       : `Today's workout: NOT yet: ${t.needsCardio ? `cardio (${WORKOUT.minMinutes}+ min, ${WORKOUT.cardioElevatedMinutes}+ above 120 bpm)` : `any workout (${WORKOUT.minMinutes}+ min)`} by ${at(t.checkAt)}`);
   }
   if (c.weekend) {
@@ -27,7 +27,7 @@ export function checksLines(c) {
       : wt.lost ? `${wt.friday} kg, down from ${wt.lastFriday}`
       : `${wt.friday} kg${wt.lastFriday !== null ? ` vs ${wt.lastFriday} last Friday` : ""}`;
     out.push(wt.exempt ? `Weekend workout: not needed (${why})`
-      : w.done ? `Weekend workout: done ${at(w.done.at)} (${w.done.via === "day_pass" ? "day pass" : "cardio"})`
+      : w.done ? `Weekend workout: done ${at(w.done.at)} (${kind({ ...w.done, cardio: true })})`
       : `Weekend workout: NOT yet: a cardio workout (${why})`);
   }
   if (c.weighIn.needed) out.push(c.weighIn.kg !== null ? `Weigh-in today: ${c.weighIn.kg} kg` : `Weigh-in today: NOT yet: the Mac stays locked until today's weight reaches the server`);
@@ -44,6 +44,9 @@ export function checksLines(c) {
 export function statusText(d) {
   const c = d.compliance, day = d.passes.day;
   const out = [];
+  const s = d.skip;
+  if (s?.active) out.push(`SKIP approved until ${fmtSP(Date.parse(s.active.until))}: only the nightly lockout applies`);
+  for (const p of s?.pending || []) out.push(`Waiting for your partner: ${p.kind === "skip" ? "a skip" : `a workout to count (${p.type})`}, asked ${at(p.requestedAt)}`);
   if (d.checks) out.push(...checksLines(d.checks));
   else out.push(c.compliant
     ? `Workout rule: OK until ${fmtNY(Date.parse(c.until))} (${c.via.replace("_", " ")})`

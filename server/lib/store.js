@@ -13,6 +13,7 @@ export const K = {
   passes: P + "passes", escalation: P + "escalation",
   mailFail: P + "mailFailed", lock: P + "lock",
   brushes: P + "brushes", usage: P + "usage", reading: P + "reading", weights: P + "weights",
+  hevy: P + "hevy", hevyKey: P + "hevyKey", skips: P + "skips", sources: P + "sources", flags: P + "flags", brushApp: P + "brushApp",
 };
 
 let _redis;
@@ -52,12 +53,13 @@ export const newToken = () => randomBytes(18).toString("base64url");
 
 // ── loading everything decide() needs, in one round trip ─────────────────────
 export async function loadState() {
-  const [policyState, sessions, override, last, inUse, macLast, passes, escalation, brushes, usage, reading, weights] =
-    await redis().mget(K.policy, K.sessions, K.override, K.last, K.inUse, K.macLast, K.passes, K.escalation, K.brushes, K.usage, K.reading, K.weights);
-  return { policyState, sessions: sessions || [], override, last, inUse, macLast, passes: passes || [], escalation, brushes: brushes || [], usage, reading, weights: weights || [] };
+  const [policyState, sessions, override, last, inUse, macLast, passes, escalation, brushes, usage, reading, weights, hevy, skips, sources, flags, brushApp] =
+    await redis().mget(K.policy, K.sessions, K.override, K.last, K.inUse, K.macLast, K.passes, K.escalation, K.brushes, K.usage, K.reading, K.weights, K.hevy, K.skips, K.sources, K.flags, K.brushApp);
+  return { policyState, sessions: sessions || [], override, last, inUse, macLast, passes: passes || [], escalation, brushes: brushes || [], usage, reading, weights: weights || [],
+    hevy, skips: skips || [], sources, flags: flags || [], brushApp };
 }
 
-// One writer at a time for the passes list (the scheduler vs. your requests).
+// One writer at a time for the passes and skips lists (the scheduler vs. your requests).
 export async function withLock(fn) {
   for (let i = 0; i < 50; i++) {
     if (await redis().set(K.lock, "1", { nx: true, px: 25_000 })) {
