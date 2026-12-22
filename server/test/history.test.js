@@ -70,7 +70,15 @@ class FakeSheet {
   getLastColumn() { return Math.max(0, ...this.cells.map(r => (r || []).reduce((m, c, i) => (c !== "" && c !== undefined ? i + 1 : m), 0))); }
   getMaxRows() { return this.max; }
   insertRowsAfter(_, n) { this.max += n; }
-  setFrozenRows() {} hideColumns(n) { this.hidden.push(n); }
+  setFrozenRows() {} hideColumns(n) { this.hidden.push(n); } hideSheet() { this.hidden = true; } getName() { return this.name; }
+  setColumnWidth(c) { assert.ok(c >= 1); } setRowHeight() {} setHiddenGridlines() {} setConditionalFormatRules(r) { this.rules = r; this.styled = (this.styled || 0) + 1; }
+  charts = [];
+  getCharts() { return this.charts.slice(); } insertChart(c) { this.charts.push(c); } removeChart(c) { this.charts.splice(this.charts.indexOf(c), 1); }
+  newChart() {
+    const c = { options: {} }, b = { setChartType(t) { assert.ok(t); c.type = t; return b; }, addRange(r) { c.range = r; return b; }, setNumHeaders: () => b,
+      setOption(k, v) { c.options[k] = v; return b; }, setPosition(row, col) { Object.assign(c, { row, col }); return b; }, build: () => c };
+    return b;
+  }
   getRange(r, c, h = 1, w = 1) {
     assert.ok(r >= 1 && h >= 1 && w >= 1 && r + h - 1 <= this.max, `${this.name}: range outside the sheet`);
     const s = this, range = {
@@ -79,11 +87,14 @@ class FakeSheet {
       setValues(v) { assert.equal(v.length, h); v.forEach((row, i) => { assert.equal(row.length, w); row.forEach((x, j) => { (s.cells[r - 1 + i] ||= [])[c - 1 + j] = x; }); }); return range; },
       setValue(x) { return range.setValues([[x]]); },
       clearContent() { return range.setValues(Array.from({ length: h }, () => Array(w).fill(""))); },
-      setFontWeight: () => range, setNumberFormat: () => range,
+      getSheet: () => s, getRow: () => r, getColumn: () => c, setDataValidation(v) { s.choices = v; return range; },
     };
+    for (const f of ["setFontWeight", "setNumberFormat", "setFontColor", "setFontSize", "setBackground", "setWrap", "setVerticalAlignment", "setHorizontalAlignment"]) range[f] = () => range;
     return range;
   }
 }
+// Google's builders: every call returns the builder, build() returns what was asked for.
+const builder = () => { const got = {}, b = new Proxy({}, { get: (_, k) => (k === "build" ? () => got : (...a) => { got[k] = a; return b; }) }); return b; };
 
 const source = readFileSync(new URL("../../sheet/workout-history.gs", import.meta.url), "utf8");
 function google() {
@@ -91,13 +102,14 @@ function google() {
   const reply = (code, body) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body) });
   const ui = { ButtonSet: {}, Button: { OK: "ok" }, alert: t => g.alerts.push(t), prompt: () => { const a = g.answers.shift(); return { getSelectedButton: () => (a === null ? "cancel" : "ok"), getResponseText: () => a }; } };
   const store = { getProperty: k => g.props[k] ?? null, setProperty: (k, v) => { g.props[k] = v; }, deleteProperty: k => { delete g.props[k]; } };
-  const ss = { setSpreadsheetTimeZone() {}, getSheetByName: n => g.sheets.find(s => s.name === n) || null, insertSheet: n => { const s = new FakeSheet(n); g.sheets.push(s); return s; } };
+  const ss = { setSpreadsheetTimeZone() {}, getSheetByName: n => g.sheets.find(s => s.name === n) || null, insertSheet: (n, i = g.sheets.length) => { const s = new FakeSheet(n); g.sheets.splice(i, 0, s); return s; }, getNumSheets: () => g.sheets.length };
   g.ctx = vm.createContext({
     Date, console,
-    SpreadsheetApp: { getActive: () => ss, getUi: () => ui, flush() {} },
+    SpreadsheetApp: { getActive: () => ss, getUi: () => ui, flush() {}, newDataValidation: builder, newConditionalFormatRule: builder },
+    Charts: { ChartType: { COLUMN: "COLUMN", LINE: "LINE" } },
     PropertiesService: { getUserProperties: () => store },
     LockService: { getDocumentLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-    Utilities: { sleep() {}, formatDate: d => d.toISOString() },
+    Utilities: { sleep() {}, formatDate: (d, _tz, f) => { const x = new Date(d - 3 * HOUR); return f === "MMM d" ? x.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : x.toISOString(); } },
     ScriptApp: { getProjectTriggers: () => g.triggers.slice(), deleteTrigger: t => g.triggers.splice(g.triggers.indexOf(t), 1),
       newTrigger: f => ({ timeBased: () => ({ everyHours: () => ({ create: () => g.triggers.push({ getHandlerFunction: () => f }) }) }) }) },
     UrlFetchApp: { fetch(url, { headers }) {
@@ -156,7 +168,7 @@ test("Sheet: edits and deletions in Hevy follow; your own columns and rows stay"
   assert.deepEqual(g.rows("Sets").map(r => r[11]), ["c#0#0", "c#0#1", "c#0#2", "a#0#0"]);
   const before = JSON.stringify(g.sheets.map(s => s.cells));
   g.ctx.hourlyUpdate();
-  assert.equal(JSON.stringify(g.sheets.map(s => s.cells)).replace(/Updated [^ ]+/, ""), before.replace(/Updated [^ ]+/, ""));
+  assert.equal(JSON.stringify(g.sheets.map(s => s.cells)).replace(/Updated [^ ]+/g, ""), before.replace(/Updated [^ ]+/g, ""));
 });
 
 test("Sheet: cardio and weight from the real server; kept after the server forgets them", async () => {
@@ -226,4 +238,50 @@ test("Sheet: the summary by week and by exercise, and room for more than 1,000 s
   assert.deepEqual(s[3].slice(0, 6).map(x => (x.toISOString ? x.toISOString() : x)), [iso("2027-06-07 00:00"), 7, 0, 7, 0, 7 * 20 * 8 * 58.5]);
   assert.deepEqual(s[3].slice(9, 12), ["Bench Press (Barbell)", 60, 8]);
   assert.equal(s[3][14], 1200);
+});
+
+test("Sheet: the dashboard: this week, 12 weeks of charts, and an exercise you pick", () => {
+  const g = google();
+  clock.set(sp("2027-02-05 10:00"));   // a Friday
+  g.events = [];
+  const squat = (id, day, kg) => { const w = workout(id, day, "Legs", [set(200, 1, "warmup"), set(kg, 5), set(kg - 5, 8)]); w.exercises[0].title = "Squat"; return w; };
+  g.hevy = [workout("a", "2027-02-01 07:00"), squat("b", "2027-01-20 07:00", 100), squat("c", "2027-01-27 07:00", 105), workout("d", "2027-01-25 07:00"), workout("e", "2027-01-22 07:00")];
+  g.history = { since: iso("2027-01-20 07:00"), weightsSince: iso("2027-01-22 07:00"), weights: [{ at: iso("2027-01-22 07:00"), kg: 95 }, { at: iso("2027-01-29 07:00"), kg: 94.6 }, { at: iso("2027-02-05 07:00"), kg: 94.2 }],
+    workouts: [{ start: iso("2027-02-03 07:00"), end: iso("2027-02-03 07:40"), minutes: 40, cardio: true, kind: "Run", above120: 32, maxBpm: 150, counted: true }] };
+  setUp(g, LINK);
+  assert.deepEqual(g.alerts.at(-1).split("\n"), ["Hevy: up to date.", "Cardio and body weight: up to date."]);
+  assert.deepEqual(g.sheets.map(s => s.name), ["Dashboard", "Summary", "Workouts", "Sets", "Body weight", "Chart data"]);
+  const dash = g.tab("Dashboard"), data = g.tab("Chart data"), sheet = g.sheets[0];
+  assert.deepEqual([1, 3, 5, 7].map(c => [3, 4, 5].map(r => dash[r][c])), [["Workouts this week", 2, "Goal: 5"], ["Cardio this week", 1, "Goal: 2 or more"], ["Lifts this week", 1, "Goal: 2 or more"], ["Body weight", "94.2 kg", "0.4 kg less than Jan 29"]]);
+  // Twelve weeks, oldest first, empty ones included; this week last.
+  assert.deepEqual([data[1].slice(0, 4), data[11].slice(0, 4), data[12].slice(0, 4), data[13]?.[0] || ""], [["Nov 16", 0, 0, 0], ["Jan 25", 0, 2, 0], ["Feb 1", 1, 1, 0], ""]);
+  assert.deepEqual([data[12][6], data[12][9]], [855, 32]);
+  assert.deepEqual(data.slice(1, 4).map(r => r.slice(12, 14)), [[95, 85], [94.6, 85], [94.2, 85]]);
+  const lifted = () => data.slice(1).filter(r => r[16]).map(r => r[16]);
+  assert.equal(dash[39][1], "Bench Press (Barbell)");
+  assert.deepEqual(lifted(), [62.5, 62.5, 62.5]);
+
+  // Picking another exercise redraws only that chart, and the hourly update keeps the pick.
+  dash[39][1] = "Squat";
+  g.ctx.onEdit({ range: sheet.getRange(40, 2) });
+  assert.deepEqual(lifted(), [100, 105]);   // warm-ups don't count
+  assert.equal(sheet.charts.length, 5);
+  const kept = sheet.charts[0];
+  g.ctx.hourlyUpdate();
+  assert.deepEqual([dash[39][1], lifted()], ["Squat", [100, 105]]);
+  // The look is applied once: your own changes stay until you ask for a reset.
+  assert.equal(sheet.charts[0], kept);
+  const table = g.sheets.find(s => s.name === "Workouts"), styled = table.styled;
+  g.ctx.hourlyUpdate(); assert.equal(table.styled, styled);
+  g.ctx.resetLook(); assert.notEqual(sheet.charts[0], kept); assert.equal(sheet.charts.length, 5);
+});
+
+test("Sheet: an empty one gets a dashboard too, and a broken dashboard doesn't stop the data", () => {
+  const g = google();
+  setUp(g);
+  assert.deepEqual([g.tab("Dashboard")[4][1], g.tab("Dashboard")[4][7]], [0, "None yet"]);
+  g.hevy = [workout("a", "2027-01-11 07:00")];
+  g.ctx.writeDashboard = () => { throw new Error("no charts today"); };
+  assert.throws(() => g.ctx.hourlyUpdate(), /Dashboard: no charts today/);
+  assert.equal(g.rows("Workouts").length, 1);
 });

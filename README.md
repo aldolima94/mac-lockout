@@ -470,6 +470,7 @@ The server tries the key with Hevy first and only keeps one that works. The key 
 
 | tab | one row per |
 |---|---|
+| Dashboard | (charts) this week against its goals, the last 12 weeks, body weight, and the exercise you pick in the gray cell |
 | Summary | week, and next to it one per exercise with your best weight |
 | Workouts | workout: times, type, total kg, minutes above 120 bpm. "Counted" = long enough to be a workout for the Mac |
 | Sets | set, warm-ups included |
@@ -477,6 +478,8 @@ The server tries the key with Hevy first and only keeps one that works. The key 
 
 - **Add your own columns** (notes, how it felt) to the right of a table; they move with their row. Don't move the script's columns: it stops and says so. Summary is rewritten every time.
 - The server only keeps cardio for 90 days and weights for 120. What's in the Sheet stays. A workout you edit or delete in Hevy changes in the Sheet too.
+- **Colors, widths and charts** are set once. Change them and they stay; **Workouts → Reset colors and charts** brings the originals back. The charts read a hidden tab, "Chart data".
+- **A new version of the script:** paste it over the old one in Apps Script, save, reload the Sheet, then **Workouts → Update now**. The keys and the hourly update stay.
 - Cardio next to a lift has no top heart rate, and neither does the lift.
 - If an update fails, Google emails you. **Workouts → Update now** shows what's wrong.
 - The keys are in your own script properties, not in the Sheet. Don't give anyone edit access: an editor could change the script.
