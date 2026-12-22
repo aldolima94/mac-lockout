@@ -11,7 +11,7 @@ import { mergeBrushes, brushAppEvent, backupWeeks } from "../lib/brushing.js";
 import { requestSkip, approveSkip, refuseSkip, skipState, skipStatus } from "../lib/skips.js";
 
 Object.assign(process.env, {
-  MAC_KEY: "m", PHONE_KEY: "p", USER_KEY: "u", ADMIN_KEY: "a", CRON_KEY: "c", HEVY_API_KEY: "h",
+  MAC_KEY: "m", PHONE_KEY: "p", USER_KEY: "u", ADMIN_KEY: "a", CRON_KEY: "c",
   GMAIL_USER: "randy@example.com", GMAIL_APP_PASSWORD: "x",
   PARTNER_EMAIL: "friend@example.com", PARTNER_NAME: "Zé", APP_URL: "https://app.test",
 });
@@ -23,6 +23,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts) => {
   if (!String(url).startsWith("https://api.hevyapp.com/")) return realFetch(url, opts);
   hevy.calls.push({ url: String(url), key: opts.headers["api-key"] });
+  if (opts.headers["api-key"] !== "h") return new Response("no", { status: 401 });
   if (hevy.status !== 200) return new Response("no", { status: hevy.status });
   const q = new URL(url).searchParams, page = Number(q.get("page")), size = Number(q.get("pageSize"));
   return Response.json({ page, page_count: Math.max(1, Math.ceil(hevy.events.length / size)), events: hevy.events.slice((page - 1) * size, page * size) });
@@ -36,6 +37,7 @@ async function call(name, { key, query = {}, body, method = body ? "POST" : "GET
   await api[name]({ method, headers: key ? { authorization: `Bearer ${key}` } : {}, query, body }, res);
   return { status, body: out };
 }
+const connect = (hevy_key = "h", method = "POST") => call("pass", { key: "u", method, ...(method === "POST" ? { body: { action: "hevy-key", hevy_key, format: "text" } } : { query: { action: "hevy-key", hevy_key } }) });
 const MIN = 60_000, HOUR = 60 * MIN;
 const sp = s => Date.parse(`${s.replace(" ", "T")}:00-03:00`);
 const iso = s => new Date(sp(s)).toISOString();
@@ -179,7 +181,7 @@ test("a lift from Hevy unlocks the evening, without any heart rate", async () =>
   resetMemory(); hevy.calls.length = 0;
   await (clock.set(sp("2026-12-21 08:00")), call("workout", { key: "p", body: { samples_csv: readings("2026-12-21 07:00", "2026-12-21 07:40", 140, WATCH).join("\n") } }));
   clock.set(sp("2026-12-22 08:00")); await twoBrushes("2026-12-22");
-  hevy.events = [];
+  hevy.events = []; await connect();
   clock.set(sp("2026-12-22 20:01")); await call("tick", { key: "c" });
   assert.equal(field(await mac("2026-12-22 20:02"), "reason"), "workout_due");
   hevy.events = [updated(hevyWorkout("a", "2026-12-22 20:10", "2026-12-22 20:50"))];
@@ -191,12 +193,31 @@ test("a lift from Hevy unlocks the evening, without any heart rate", async () =>
   assert.match(hevy.calls[0].url, /since=2026-12-08/);
 });
 
+test("connecting Hevy from the phone: checked first, never in a URL, never shown again", async () => {
+  resetMemory(); hevy.calls.length = 0; clock.set(sp("2026-12-22 12:00"));
+  hevy.events = [updated(hevyWorkout("a", "2026-12-22 07:00", "2026-12-22 07:45"))];
+  await call("tick", { key: "c" });
+  assert.equal(hevy.calls.length, 0);                                    // no key, no calls
+  assert.equal((await connect("h", "GET")).status, 400);
+  assert.equal((await connect(" ")).status, 400);
+  const bad = await connect("typo");
+  assert.deepEqual([bad.status, bad.body], [400, "NO: The key wasn't saved. Hevy answered 401.\n"]);
+  assert.equal((await call("pass", { key: "p", body: { action: "hevy-key", hevy_key: "h" } })).status, 401);
+  hevy.calls.length = 0; await call("tick", { key: "c" });
+  assert.equal(hevy.calls.length, 0);
+  assert.match((await connect(" h ")).body, /^Hevy connected\. Lifts on record: 1\. The last one: Push, .*, 45 min\.$/m);
+  assert.equal((await connect("typo")).status, 400);                     // a bad one doesn't replace a good one
+  hevy.calls.length = 0; await call("tick", { key: "c" });
+  assert.equal(hevy.calls[0].key, "h");
+  assert.doesNotMatch(JSON.stringify((await call("events", { key: "u" })).body), /typo|hevy_key|"h"/);
+});
+
 test("Hevy down: lifts already fetched stay; the scheduler only complains after an hour", async () => {
   resetMemory();
   clock.set(sp("2026-12-21 08:00"));                                     // cardio Monday, so a lift will do Tuesday
   await call("workout", { key: "p", body: { samples_csv: readings("2026-12-21 07:00", "2026-12-21 07:40", 140, WATCH).join("\n") } });
   hevy.events = Array.from({ length: 12 }, (_, i) => updated(hevyWorkout(`w${i}`, "2026-12-22 07:00", "2026-12-22 07:45")));
-  clock.set(sp("2026-12-22 08:00"));
+  clock.set(sp("2026-12-22 08:00")); await connect();
   assert.equal((await call("tick", { key: "c" })).body.ok, true);        // two pages
   hevy.status = 401;
   clock.set(sp("2026-12-22 08:05")); assert.equal((await call("tick", { key: "c" })).body.ok, true);

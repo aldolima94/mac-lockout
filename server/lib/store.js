@@ -13,7 +13,7 @@ export const K = {
   passes: P + "passes", escalation: P + "escalation",
   mailFail: P + "mailFailed", lock: P + "lock",
   brushes: P + "brushes", usage: P + "usage", reading: P + "reading", weights: P + "weights",
-  hevy: P + "hevy", skips: P + "skips", sources: P + "sources", flags: P + "flags", brushApp: P + "brushApp",
+  hevy: P + "hevy", hevyKey: P + "hevyKey", skips: P + "skips", sources: P + "sources", flags: P + "flags", brushApp: P + "brushApp",
 };
 
 let _redis;

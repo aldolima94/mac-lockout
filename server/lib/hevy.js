@@ -1,5 +1,5 @@
-// Fetches your workouts from Hevy (needs Hevy Pro and HEVY_API_KEY). The scheduler
-// calls this every 5 minutes. What counts is decided in lib/lifts.js.
+// Fetches your workouts from Hevy (needs Hevy Pro). You send the API key once from
+// your phone (api/pass, action=hevy-key). The scheduler calls this every 5 minutes. What counts is decided in lib/lifts.js.
 
 import { MIN, DAY } from "./time.js";
 import { applyEvents } from "./lifts.js";

@@ -2,7 +2,7 @@
 // Key: CRON_KEY (Authorization: Bearer … or ?key=…).
 //
 // Each run:
-//   0. Hevy: fetches your lifts (lib/hevy.js), if HEVY_API_KEY is set;
+//   0. Hevy: fetches your lifts (lib/hevy.js), once you've sent your key (api/pass);
 //   1. passes: writes down outcomes (activated, lapsed, cancelled by a workout), sends
 //      the "are you sure?" email 30 min after a day-pass request, and tells you about
 //      anything that changed;
@@ -33,8 +33,9 @@ export default async function handler(req, res) {
 
   try {
     // 0. Hevy
-    if (process.env.HEVY_API_KEY) {
-      const hevy = await syncHevy(await redis().get(K.hevy), { now, key: process.env.HEVY_API_KEY });
+    const hevyKey = await redis().get(K.hevyKey);
+    if (hevyKey) {
+      const hevy = await syncHevy(await redis().get(K.hevy), { now, key: String(hevyKey) });
       await redis().set(K.hevy, hevy);
       if (hevyAlarm(hevy, now)) problems.push(`Hevy hasn't been reachable since ${new Date(hevy.failingSince).toISOString()}: ${hevy.error}`);
     }

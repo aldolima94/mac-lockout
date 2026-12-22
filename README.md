@@ -252,7 +252,6 @@ These live in `lib/rules.js`. Only the admin key can change them: `/api/policy?k
 | `PARTNER_EMAIL` | your partner's Gmail address. Leave it empty until he's agreed; until then everything goes to you only. |
 | `PARTNER_NAME` | his first name, as used in his emails ("Oi …") |
 | `PARTNER_TIMEZONE` | optional; defaults to `America/Sao_Paulo` (the times in his emails) |
-| `HEVY_API_KEY` | from hevy.com → Settings → Developer (needs Hevy Pro). Without it, lifts only count through the Watch. |
 | `MAC_HEALTHCHECK_URL` | ping URL of a new Healthchecks.io check (see below) |
 | `CRON_HEALTHCHECK_URL` | ping URL of a second Healthchecks.io check, for the scheduler (see step 2) |
 
@@ -314,6 +313,7 @@ All pass actions go to `https://APP.vercel.app/api/pass` with your **USER_KEY**.
 | `cancel-day` | cancel the day pass in progress (before it activates) |
 | `skip` | ask your partner for a skip; needs `reason` |
 | `credit` | ask your partner to count a workout that didn't register; needs `reason` and `type` = `cardio`, `lift` or `any` |
+| `hevy-key` | connect Hevy ([4e](#4e-hevy)); **POST** only |
 
 **Shortcut "Ask for a skip":** duplicate **Day pass** and change `action` to `skip`.
 
@@ -393,6 +393,16 @@ It answers e.g. `Logged 95.2 kg (Fri, Dec 11). Down from 95.6 kg last Friday: no
 - A reading sent late can carry its time: `at` = `2026-12-04T07:00:00-03:00`.
 
 Test: `curl -X POST "https://APP.vercel.app/api/weight?format=text" -H "Authorization: Bearer PHONE_KEY" -H "Content-Type: application/json" -d '{"kg":95.2}'`
+
+### 4e. Hevy
+
+Needs Hevy Pro. Once:
+
+1. hevy.com → **Settings → Developer** → generate an API key.
+2. Make a Shortcut "Connect Hevy": **Ask for Input** (Text, "Hevy key?"), then **Get Contents of URL** like **Day pass** but with `action` = `hevy-key`, `hevy_key` = *Provided Input*, `format` = `text`, then **Show Result**.
+3. Run it and paste the key. It answers e.g. `Hevy connected. Lifts on record: 6. The last one: Push, …`.
+
+The server tries the key with Hevy first and only keeps one that works. The key is stored in the database, never in the event log. To change it, run the Shortcut again. After a move to a fresh database, send it again.
 
 ### 5. Mac
 
@@ -494,8 +504,8 @@ To run it again: `/api/admin?key=ADMIN_KEY&action=reset-workouts`.
 
 The rules change as soon as it's merged; there's no start date to check. The 20:00 check and cardio every other weekday stay as they are.
 
-1. **Hevy key:** hevy.com → Settings → Developer → generate a key. Your partner adds it in Vercel as `HEVY_API_KEY`, before merging (a new variable only applies from the next deploy).
-2. **Merge** into `main` (your partner, on GitHub). Vercel deploys in about a minute.
+1. **Merge** into `main` (your partner, on GitHub). Vercel deploys in about a minute. No new environment variables.
+2. **Hevy:** connect your account from the phone ([4e](#4e-hevy)).
 3. **Lifts:** within 5 minutes the scheduler's run answers `ok: true`. If Hevy fails for an hour, the scheduler check in Healthchecks goes red with the reason.
 4. **Phone:** add the source to Report Workout ([3](#3-iphone-shortcut)) and Brushing ([4b](#4b-brushing-shortcut)), add the two Oral-B automations, and make the skip and credit Shortcuts ([4](#4-passes-from-the-iphone-shortcuts)). Do it before **Mon Jan 4**: from then on, data without a source doesn't count.
 5. **Mac** (optional): `sudo ./install.sh` from the `mac` folder, so `maclockout` also shows skips and lifts. The lock itself doesn't need it.
