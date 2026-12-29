@@ -9,7 +9,8 @@
 import { detectSessions, mergeSessions, decide, inputsFrom } from "../lib/rules.js";
 import { isWorkout } from "../lib/checks.js";
 import { nameLatest } from "../lib/history.js";
-import { sift, isWatch, countSources, newFlags } from "../lib/sources.js";
+import { sift, isWatch, countSources, newFlags, norm } from "../lib/sources.js";
+import { noteSource } from "../lib/health.js";
 import { flagged } from "../lib/messages.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
 
@@ -41,6 +42,9 @@ export default async function handler(req, res) {
   const prevSince = st.sources?.heart ?? null;
   const { kept, refused, unsourced, since } = sift(samples, { ok: isWatch, now, since: prevSince });
   if (since !== prevSince) await redis().set(K.sources, { ...st.sources, heart: since });
+
+  st.heartNote = noteSource(st.heartNote, samples, kept, now);
+  if (samples.length) await redis().set(K.heartNote, st.heartNote);
 
   const found = detectSessions(kept);
   let sessions = mergeSessions(st.sessions, found, now);
@@ -74,6 +78,7 @@ export default async function handler(req, res) {
   return res.status(200).json({
     samplesReceived: samples.length,
     ...(ignored && { ignored, why: refused.length ? `not from the Watch: ${Object.keys(countSources(refused)).join(", ")}` : "no source: update the Report Workout Shortcut" }),
+    ...(kept.some(x => !norm(x.source)) && { warning: "no source: from Mon Jan 4 these stop counting. Update the Report Workout Shortcut (README, step 3)" }),
     sessionsFound: slim,
     allowed: after.allowed,
     reason: after.reason,

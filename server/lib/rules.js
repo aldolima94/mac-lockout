@@ -9,6 +9,7 @@ import { weekendBank } from "./weekend.js";
 import { dailyBrushing } from "./brushing.js";
 import { allWorkouts } from "./lifts.js";
 import { skipState } from "./skips.js";
+import { dataHealth } from "./health.js";
 import { weeklyChecks, V5_FROM } from "./week.js";
 import { dailyChecks, isWorkout, isCardio, nightStartMinFor, V4_FROM } from "./checks.js";
 export { MIN, HOUR, DAY, TIMEZONE, nyClock, fmtNY };
@@ -223,11 +224,12 @@ export const workoutEndsFor = (sessions, now) => (sessions || [])
 export const inputsFrom = (st, extra) => ({
   policyState: st.policyState, sessions: st.sessions, override: st.override, passes: st.passes,
   brushes: st.brushes, usage: st.usage, reading: st.reading, weights: st.weights,
-  lifts: st.hevy?.lifts, skips: st.skips, ...extra,
+  lifts: st.hevy?.lifts, skips: st.skips,
+  health: { heartNote: st.heartNote, brushNote: st.brushNote, sources: st.sources, hevy: st.hevy }, ...extra,
 });
 
-// inputs: { now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights, lifts, skips }
-export function decide({ now, policyState, sessions: heart, override, devRecovery, passes, brushes, usage, reading, weights, lifts, skips }) {
+// inputs: { now, policyState, sessions, override, devRecovery, passes, brushes, usage, reading, weights, lifts, skips, health }
+export function decide({ now, policyState, sessions: heart, override, devRecovery, passes, brushes, usage, reading, weights, lifts, skips, health }) {
   const sessions = allWorkouts(heart, lifts, skips);   // heart-rate sessions, Hevy lifts, credited workouts
   const skip = skipState(skips, now);
   const policy = effectivePolicy(policyState, now);
@@ -298,6 +300,7 @@ export function decide({ now, policyState, sessions: heart, override, devRecover
       pending: skip.pending.map(p => ({ ...p, requestedAt: iso(p.requestedAt) })) },
     passes: pass,                                          // raw (ms) — see summaryForApi
     weekend,                                               // the weekend pool (lib/weekend.js)
+    data: health ? dataHealth({ now, ...health }) : null,   // is your data getting through? (lib/health.js; decides nothing)
     policy,
     pendingLoosening: Object.fromEntries(
       Object.entries(policyState?.pending || {}).filter(([, p]) => p.effectiveAt > now)

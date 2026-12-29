@@ -8,6 +8,8 @@ import { PARTNER_REPEAT_HOURS } from "./escalation.js";
 import { RULE, minDurationFor } from "./rules.js";
 import { V4_FROM, WORKOUT } from "./checks.js";
 import { V5_FROM } from "./week.js";
+import { SOURCES_REQUIRED_FROM } from "./sources.js";
+import { PROFILE } from "./health.js";
 
 const hours = ms => Math.max(0, Math.floor(ms / HOUR));
 const when = t => (t ? fmtNY(t) : "none on record");
@@ -193,6 +195,41 @@ export const manyBackups = (w, partner) => ({
     subject: "Randy: escovações sem registro da escova",
     text: `Oi ${partner.name},\n\nNa semana de ${w.week.split("-").reverse().join("/")}, ${w.count} escovações do Randy contaram só porque o aplicativo da escova estava aberto; a escova não registrou nada. ` +
       `Pode ser uma falha de sincronização, ou ele pode não ter escovado. Vale perguntar.` + sign,
+  },
+});
+
+// ── is your data getting through? (lib/health.js) ────────────────────────────
+
+// To you only. w: from dataWarnings(); st: loadState().
+export function dataProblem(w, st, now) {
+  if (w.kind === "hevy-down") return {
+    subject: "Mac Lockout: Hevy isn't answering, so new lifts don't count yet",
+    text: `The server hasn't been able to read your Hevy workouts since ${fmtNY(st.hevy.failingSince)}.\nError: ${st.hevy.error}\nLast time it worked: ${when(st.hevy.syncedAt)}.\n\n` +
+      `It keeps trying every 5 minutes, and lifts you log in the meantime count once it works again. ` +
+      `If the error is 401 or 403, send your Hevy key again (README, step 4e). If a lift locks you out before then, ask for a workout credit.`,
+  };
+  const heart = w.what === "heart", name = heart ? "Report Workout" : "Brushing", since = st.sources?.[w.what];
+  const counts = now < SOURCES_REQUIRED_FROM && !since;
+  return {
+    subject: `Mac Lockout: the ${name} Shortcut ${counts ? "needs a change before Mon Jan 4" : "sends data that doesn't count"}`,
+    text: `The ${name} Shortcut sends your ${heart ? "heart rate" : "brushing"} without saying which device recorded it. ` +
+      (counts ? `That still counts today, but it stops counting on Mon Jan 4, 2027.` : `Data like that doesn't count.`) +
+      `\n\nAdd the source to the Shortcut: README, step ${heart ? "3" : "4b"}. Then run it once: "Your data" in your status shows ${heart ? "the Watch" : "Oral-B"} with a time once it works.`,
+  };
+}
+
+export const profileBehind = (s, partner) => ({
+  me: {
+    subject: `Mac Lockout: the Chrome profile isn't ${s.state === "missing" ? "installed" : "up to date"} (${partner.name} has been told)`,
+    text: `${s.state === "missing" ? "The Mac Lockout Chrome profile isn't installed" : "The block list changed, and Chrome still has the old one"}. The Mac has been asking since ${fmtNY(s.since)}.\n\n` +
+      `Open /Users/Shared/Mac Lockout Chrome.mobileconfig, then approve it in System Settings > General > Device Management. ${partner.name} hears about it again every ${PROFILE.repeatHours / 24} days until then.`,
+  },
+  partner: {
+    subject: "Randy: falta aprovar os bloqueios de sites no Mac",
+    text: `Oi ${partner.name},\n\n` +
+      (s.state === "missing" ? `O perfil que mantém os sites bloqueados no Chrome do Randy não está instalado no Mac dele`
+        : `A lista de sites bloqueados do Randy mudou, mas ele ainda não aprovou a nova versão no Mac, então os sites novos ainda abrem no Chrome`) +
+      `. O Mac está pedindo isso desde ${quando(s.since, partner.tz)}.\n\nÉ só ele aprovar o perfil nos Ajustes do Sistema. Vale cobrar. Você recebe este aviso de novo a cada ${PROFILE.repeatHours / 24} dias enquanto isso não for feito.` + sign,
   },
 });
 

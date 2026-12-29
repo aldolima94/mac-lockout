@@ -16,6 +16,10 @@
 # 90 s of awake time for an answer before it starts the logout countdown. Once
 # per lost lease: waking it again doesn't buy more time, only a fresh answer does.
 #
+# Nobody is logged out while the screen is off (lid closed, or asleep but for macOS's
+# few-second wakes): macOS can't finish a logout then. On Dec 23-24 2026 all 29 tries of
+# one night failed, each ending in a killed loginwindow. The logout waits for the screen.
+#
 # Mode (file $BASE/mode): "dryrun" only reports "YOU WOULD BE LOCKED OUT";
 # "enforce" logs you out. Missing/unknown → dryrun.
 #
@@ -107,8 +111,9 @@ fetch() {
   # "At the Mac" = logged in at the console with a screen on.
   if [ -n "${1:-}" ] && screen_on; then present=1; idle=$(idle_seconds); fi
   tmp=$(mktemp "$BASE/.resp.XXXXXX") || return 1
+  # profile=…: whether the installed Chrome profile has the current block list (your partner hears if it stays behind).
   code=$(curl -s -m 10 -H "Authorization: Bearer $KEY" -o "$tmp" -w '%{http_code}' \
-    "$URL/api/permission?format=text&user_present=$present&idle_seconds=$idle&mode=$MODE")
+    "$URL/api/permission?format=text&user_present=$present&idle_seconds=$idle&mode=$MODE&profile=$(tr -cd 'a-z_' < "$PROFILE_STATE" 2>/dev/null)")
   last_fetch=$(date +%s); last_code=${code:-none}; fetch_ok=0
   if [ "$code" = 200 ] && grep -qE '^allowed=(true|false)$' "$tmp"; then
     fetch_ok=1
@@ -299,10 +304,11 @@ ask_for_profile() {   # $1 state, $2 user
   now=$(date +%s)
   [ -n "$2" ] || return 0
   [ "$1" = "$PROFILE_SAID" ] && [ "$2" = "$PROFILE_SAID_TO" ] && [ $((now - PROFILE_SAID_AT)) -lt 3600 ] && return 0
+  case "$1" in missing|outdated) screen_on || return 0 ;; esac   # nobody would see it: ask once the screen is on
   PROFILE_SAID=$1; PROFILE_SAID_TO=$2; PROFILE_SAID_AT=$now
   case "$1" in
-    missing)  msg="Install the Mac Lockout Chrome profile, so Chrome keeps its blocks after every login: open /Users/Shared/Mac Lockout Chrome.mobileconfig, then approve it in System Settings, General, Device Management." ;;
-    outdated) msg="The Chrome block list changed: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve the new version in System Settings, General, Device Management." ;;
+    missing)  msg="Install the Mac Lockout Chrome profile, so Chrome keeps its blocks after every login: open /Users/Shared/Mac Lockout Chrome.mobileconfig, then approve it in System Settings, General, Device Management. Your partner gets an email if it takes more than a day." ;;
+    outdated) msg="The Chrome block list changed: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve the new version in System Settings, General, Device Management. Your partner gets an email if it takes more than a day." ;;
     *) return 0 ;;
   esac
   log "asked for the Chrome profile ($1)"
@@ -342,7 +348,7 @@ show_notice() {   # $1 user
   n=$(field notice | tr -cd 'A-Za-z0-9 .,:;()+/-')
   if [ -z "$n" ]; then LAST_NOTICE=""; return 0; fi
   [ "$n" = "$LAST_NOTICE" ] && return 0
-  [ -n "$1" ] || return 0
+  [ -n "$1" ] && screen_on || return 0   # shown once, so wait until someone can see it
   LAST_NOTICE=$n
   log "notice: $n"
   tell_user "$1" "$n"
@@ -403,6 +409,8 @@ log_out() {     # $1 user
   # 1. Ask nicely (apps get to quit; no "are you sure" box).
   launchctl asuser "$uid" sudo -u "$u" osascript -e 'tell application "loginwindow" to «event aevtrlgo»' >/dev/null 2>&1 &
   for i in $(seq 1 15); do sleep 1; [ "$(console_user)" = "$u" ] || { log "logged out $u"; return 0; }; done
+  # The lid was closed meanwhile: macOS can't finish now. The main loop tries again once the screen is on.
+  screen_on || { log "the screen went off before the logout finished — trying again when it's on"; return 0; }
   # 2. Insist.
   log "polite logout didn't finish — ending the session"
   launchctl bootout "gui/$uid" >/dev/null 2>&1 &
@@ -428,7 +436,9 @@ trap stopping TERM INT
 mkdir -p "$BASE"; touch "$LOG"; chmod 644 "$LOG"
 load_conf
 log "started (pid $$, mode $MODE)"
-prev_allowed=""; prev_key=""; logout_at=0; logout_user=""; last_report=0
+prev_key=""; logout_at=0; logout_user=""; last_report=0
+save_for=""        # who was logged in while the Mac was allowed: gets the long grace, once
+screen_wait=0      # 1 = a logout is waiting for the screen to come on
 prev_tick=$(date +%s)
 
 while true; do
@@ -486,7 +496,7 @@ while true; do
 
   if [ "$ALLOWED" = 1 ]; then
     [ "$logout_at" -gt 0 ] && log "allowed again — pending logout cancelled"
-    logout_at=0
+    logout_at=0; screen_wait=0; save_for=$u
   elif [ "$hold" = 1 ] && [ "$REASON" = no_recent_allow ]; then
     logout_at=0   # just woke after the lease ran out: waiting for the server (see "After a wake")
   elif [ -n "$u" ]; then
@@ -497,9 +507,15 @@ while true; do
         last_report=$now
       fi
       logout_at=0
+    elif ! screen_on; then
+      # Screen off: don't log out now (see the top). A countdown that had started is
+      # over: closing and opening the lid gets the short grace, not another long one.
+      logout_at=0
+      [ "$screen_wait" = 1 ] || log "DENIED: $REASON — the screen is off, so $u is logged out when it comes on"
+      screen_wait=1
     elif [ "$logout_at" -eq 0 ] || [ "$logout_user" != "$u" ]; then
-      if [ "$prev_allowed" = 1 ]; then g=$GRACE_SECONDS; else g=$RELOGIN_GRACE_SECONDS; fi
-      logout_at=$((now + g)); logout_user=$u
+      if [ "$save_for" = "$u" ]; then g=$GRACE_SECONDS; else g=$RELOGIN_GRACE_SECONDS; fi
+      logout_at=$((now + g)); logout_user=$u; save_for=""; screen_wait=0
       log "DENIED with $u at the screen: $REASON — logging out in ${g}s"
       tell_user "$u" "This Mac is locked: $REASON. Logging out in $g seconds."
     elif [ "$now" -ge "$logout_at" ]; then
@@ -507,12 +523,9 @@ while true; do
       logout_at=0
     fi
   else
-    logout_at=0
+    logout_at=0; screen_wait=0; save_for=""
   fi
 
-  # While waiting after a wake, remember the ALLOW from before the sleep, so a
-  # logout that follows still gets the long grace (time to save), not the short one.
-  [ "$hold" = 1 ] || prev_allowed=$ALLOWED
   prev_key=$key
   sleep "$TICK" & wait $!     # (so SIGTERM is handled right away)
 done

@@ -103,6 +103,7 @@ export function statusText(d) {
   out.push(`Day passes: ${day.leftThisMonth} of ${day.perMonth} left this month${curText}`);
   if (d.passes.nextPassNeedsWorkoutAfter) out.push(`Next pass needs a workout after ${fmtNY(d.passes.nextPassNeedsWorkoutAfter)}`);
   out.push(weekendText(d.weekend));
+  if (d.data) out.push(`Your data: ${d.data.text}`);
   if (d.nightly.active) out.push(`Nightly lockout is on now (${d.nightly.window}) — passes never cover it`);
   return out.join("\n");
 }

@@ -52,6 +52,7 @@ status() {
   brushing
   passes
   weekend
+  [ -n "$(field data_text)" ] && echo "Your data:        $(field data_text)"
   echo "Nightly lockout:  $([ "$(field night_active)" = true ] && echo ACTIVE || echo off) ($(field night_window))"
   blocks
   [ "$(field dev_override)" = true ] && echo "DEV OVERRIDE:     on until $(local_time "$(field dev_override_until)")"
@@ -137,7 +138,7 @@ blocks() {
   grep -q '^# >>> maclockout blocked sites' "$HOSTS" 2>/dev/null || echo "  hosts file      NOT in place (the daemon puts it back within 5 s)"
   case "$(cat "$BASE/chrome_profile" 2>/dev/null)" in
     current)  echo "  Chrome profile  installed (macOS keeps Chrome's blocks through logins)" ;;
-    outdated) echo "  Chrome profile  OUTDATED: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve it" ;;
+    outdated) echo "  Chrome profile  OUTDATED: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve it (your partner is told after a day)" ;;
     missing)  echo "  Chrome profile  NOT installed: open /Users/Shared/Mac Lockout Chrome.mobileconfig and approve it"
               [ -f "$CHROME_POLICY" ] || echo "  Chrome policy   NOT in place (the daemon puts it back within 5 s)" ;;
     *)        [ -f "$CHROME_POLICY" ] || echo "  Chrome policy   NOT in place (the daemon puts it back within 5 s)" ;;

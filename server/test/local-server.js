@@ -2,7 +2,8 @@
 //   PORT=8787 MAC_KEY=m PHONE_KEY=p ADMIN_KEY=a DEV_RECOVERY=on node test/local-server.js
 // Redis is an in-memory Map; emails are printed instead of sent; Healthchecks URLs
 // starting with http://hc.test are recorded instead of called.
-// Test-only routes: /__test/advance?minutes=N moves the server's clock; /__test/emails lists emails.
+// Test-only routes: /__test/advance?minutes=N moves the server's clock; /__test/emails lists emails;
+// /__test/redis?key=… shows a stored value.
 
 import http from "node:http";
 
@@ -27,6 +28,7 @@ http.createServer(async (req, res) => {
   if (raw && type.includes("x-www-form-urlencoded")) vreq.body = Object.fromEntries(new URLSearchParams(raw));
   if (url.pathname === "/__test/advance") { clock.advance(Number(url.searchParams.get("minutes") || 0) * 60_000); res.end(new Date(Date.now()).toISOString() + "\n"); return; }
   if (url.pathname === "/__test/emails") { res.end(JSON.stringify(emails, null, 2)); return; }
+  if (url.pathname === "/__test/redis") { res.end(JSON.stringify(await globalThis.__TEST_REDIS__.get(url.searchParams.get("key")))); return; }
   let status = 200;
   const vres = {
     status(s) { status = s; return vres; },
