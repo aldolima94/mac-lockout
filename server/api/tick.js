@@ -8,7 +8,8 @@
 //      anything that changed;
 //   2. escalation: warning to you, then emails to you + your partner (lib/escalation.js);
 //   3. tells you both when too many brushes this week were only the app-open backup;
-//   4. pings CRON_HEALTHCHECK_URL — "/fail" if anything went wrong, including any
+//   4. emails you when a Shortcut sends no source, or Hevy has been down for an hour (lib/health.js);
+//   5. pings CRON_HEALTHCHECK_URL — "/fail" if anything went wrong, including any
 //      email that failed to send since the last run. If this endpoint stops being
 //      called, that check goes down and Healthchecks alerts whoever owns it.
 // Always answers 200 (so the scheduler doesn't disable the job); problems go to Healthchecks.
@@ -20,7 +21,8 @@ import { V4_FROM } from "../lib/checks.js";
 import { syncHevy, hevyAlarm } from "../lib/hevy.js";
 import { workoutsOf } from "../lib/lifts.js";
 import { backupWeeks } from "../lib/brushing.js";
-import { dayAsk, notice, warning, partnerAlert, backOnTrack, manyBackups } from "../lib/messages.js";
+import { dataWarnings } from "../lib/health.js";
+import { dataProblem, dayAsk, notice, warning, partnerAlert, backOnTrack, manyBackups } from "../lib/messages.js";
 import { redis, K, hasKey, deny, loadState, logEvent, withLock, appUrl, mailMe, mailTo, partner, devRecovery } from "../lib/store.js";
 
 const ping = (url, body) => fetch(url, { method: "POST", body, signal: AbortSignal.timeout(5000) }).catch(() => {});
@@ -91,7 +93,15 @@ export default async function handler(req, res) {
       done.push("many brushing backups");
     }
 
-    // 4. any email that failed since the last run
+    // 4. data that isn't getting through (the flag is stored once the email is out, so a failed one is retried)
+    for (const w of dataWarnings({ ...st, now })) {
+      if (!await mailMe(dataProblem(w, st, now))) continue;
+      st.flags = [...st.flags, { ...w, at: now }];
+      await redis().set(K.flags, st.flags);
+      done.push(`data: ${w.kind}`);
+    }
+
+    // 5. any email that failed since the last run
     const mf = await redis().get(K.mailFail);
     if (mf) { problems.push(`email failed: ${mf.subject}: ${mf.error}`); await redis().del(K.mailFail); }
   } catch (err) {

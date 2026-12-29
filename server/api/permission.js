@@ -1,13 +1,14 @@
 // GET /api/permission — "Is Randy permitted to use the MacBook right now?"
 //
 // Key: MAC_KEY (the daemon), or USER_KEY / ADMIN_KEY (a read-only look).
-// Query from the daemon:  user_present=1|0   idle_seconds=N   mode=dryrun|enforce   format=text
+// Query from the daemon:  user_present=1|0   idle_seconds=N   mode=dryrun|enforce   profile=current|outdated|missing   format=text
 // ?now=<ISO time> pretends it's another time (ADMIN_KEY + DEV_RECOVERY=on only; nothing is recorded).
 
 import { decide, inputsFrom, trackInUse } from "../lib/rules.js";
 import { trackUsage } from "../lib/usage.js";
 import { summaryForApi } from "../lib/passes.js";
-import { inUse as inUseMail } from "../lib/messages.js";
+import { inUse as inUseMail, profileBehind } from "../lib/messages.js";
+import { trackProfile } from "../lib/health.js";
 import { weekText, weekendWorkoutText } from "../lib/status.js";
 import { iso } from "../lib/time.js";
 import { BLOCKED_SITES, ALLOWED_BROWSERS, ADULT_FILTER } from "../lib/sites.js";
@@ -70,6 +71,14 @@ export default async function handler(req, res) {
       await logEvent({ type: "in-use-while-denied", reason: d.reason, minutes, mode, to: t.to });
       const last = d.workout.lastSatisfactoryWorkout ? Date.parse(d.workout.lastSatisfactoryWorkout) : null;
       await mailTo(t.to, inUseMail({ reason: d.reason, minutes, since: t.state.since, mode, lastWorkout: last, partner: partner() }));
+    }
+
+    // The Chrome profile is missing or has an old block list, a day after you were first asked → you and your partner.
+    const p = trackProfile(st.profile, { now, report: String(req.query.profile || ""), userPresent });
+    if (JSON.stringify(p.state) !== JSON.stringify(st.profile ?? null)) await redis().set(K.profile, p.state);
+    if (p.sendAlert) {
+      await logEvent({ type: "chrome-profile-behind", state: p.state.state, since: iso(p.state.since) });
+      await mailTo("both", profileBehind(p.state, partner()));
     }
   }
 
@@ -149,6 +158,8 @@ function toText(d) {
     ["weekend_earned_minutes", d.weekend.earnedMin],
     ["weekend_used_minutes", d.weekend.usedMin],
     ["weekend_left_minutes", d.weekend.leftMin],
+    // Watch, Oral-B and Hevy: when each last worked (lib/health.js).
+    ["data_text", d.data?.text],
     ["dev_override", d.devOverride.active],
     ["dev_override_until", d.devOverride.until],
     // Always blocked on the Mac, whatever the answer above (lib/sites.js).

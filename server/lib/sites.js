@@ -12,6 +12,13 @@ export const BLOCKED_SITES = [
   "ifood.com.br", "ifood.com",       // iFood
   "rappi.com.br", "rappi.com",       // Rappi
   "uber.com", "ubereats.com",        // Uber (iFood orders inside it)
+  "99app.com", "food.99app.com",     // 99 (99Food's menus are at 99app.com/99food; food. is for the hosts file)
+  "99food.com", "99food.com.br",     // 99Food
+  "keeta-global.com",                // Keeta (keeta.com and keeta.com.br are other companies)
+  "aiqfome.com", "aiqfome.com.br",   // aiqfome
+  "ze.delivery", "zedelivery.com.br",   // Zé Delivery
+  "reddit.com", "redd.it",           // Reddit and its short links
+  "old.reddit.com",                  // for the hosts file (Safari): old Reddit works without www
 ];
 
 // Adult sites, in Chrome (incognito too): the daemon adds Chrome's own adult-site

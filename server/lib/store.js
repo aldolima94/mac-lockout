@@ -14,6 +14,7 @@ export const K = {
   mailFail: P + "mailFailed", lock: P + "lock",
   brushes: P + "brushes", usage: P + "usage", reading: P + "reading", weights: P + "weights",
   hevy: P + "hevy", hevyKey: P + "hevyKey", skips: P + "skips", sources: P + "sources", flags: P + "flags", brushApp: P + "brushApp",
+  heartNote: P + "heartNote", brushNote: P + "brushNote", profile: P + "chromeProfile",
 };
 
 let _redis;
@@ -53,10 +54,10 @@ export const newToken = () => randomBytes(18).toString("base64url");
 
 // ── loading everything decide() needs, in one round trip ─────────────────────
 export async function loadState() {
-  const [policyState, sessions, override, last, inUse, macLast, passes, escalation, brushes, usage, reading, weights, hevy, skips, sources, flags, brushApp] =
-    await redis().mget(K.policy, K.sessions, K.override, K.last, K.inUse, K.macLast, K.passes, K.escalation, K.brushes, K.usage, K.reading, K.weights, K.hevy, K.skips, K.sources, K.flags, K.brushApp);
+  const [policyState, sessions, override, last, inUse, macLast, passes, escalation, brushes, usage, reading, weights, hevy, skips, sources, flags, brushApp, heartNote, brushNote, profile] =
+    await redis().mget(K.policy, K.sessions, K.override, K.last, K.inUse, K.macLast, K.passes, K.escalation, K.brushes, K.usage, K.reading, K.weights, K.hevy, K.skips, K.sources, K.flags, K.brushApp, K.heartNote, K.brushNote, K.profile);
   return { policyState, sessions: sessions || [], override, last, inUse, macLast, passes: passes || [], escalation, brushes: brushes || [], usage, reading, weights: weights || [],
-    hevy, skips: skips || [], sources, flags: flags || [], brushApp };
+    hevy, skips: skips || [], sources, flags: flags || [], brushApp, heartNote, brushNote, profile };
 }
 
 // One writer at a time for the passes and skips lists (the scheduler vs. your requests).

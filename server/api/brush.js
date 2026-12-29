@@ -12,7 +12,8 @@
 
 import { decide, inputsFrom } from "../lib/rules.js";
 import { mergeBrushes, brushAppEvent, BRUSH } from "../lib/brushing.js";
-import { sift, isOralB, countSources, newFlags } from "../lib/sources.js";
+import { sift, isOralB, countSources, newFlags, norm } from "../lib/sources.js";
+import { noteSource } from "../lib/health.js";
 import { flagged } from "../lib/messages.js";
 import { afterText } from "../lib/status.js";
 import { redis, K, hasKey, deny, readBody, loadState, logEvent, mailTo, partner, devRecovery } from "../lib/store.js";
@@ -58,6 +59,9 @@ export default async function handler(req, res) {
   const { kept, refused, unsourced, since } = sift(found, { ok: isOralB, now, since: prevSince });
   if (since !== prevSince) await redis().set(K.sources, { ...st.sources, brush: since });
 
+  st.brushNote = noteSource(st.brushNote, found, kept, now);
+  if (found.length) await redis().set(K.brushNote, st.brushNote);
+
   const brushes = mergeBrushes(st.brushes, kept.map(({ start, end }) => ({ start, end })), now);
   await redis().set(K.brushes, brushes);
   await redis().set(K.phoneLast, now);
@@ -80,6 +84,7 @@ export default async function handler(req, res) {
 
   const ignored = [
     refused.length && `${refused.length} ignored: not from Oral-B (${Object.keys(countSources(refused)).join(", ")}).`,
+    kept.some(b => !norm(b.source)) && "No source sent: from Mon Jan 4 these stop counting. Update the Brushing Shortcut (README, step 4b).",
     unsourced.length && `${unsourced.length} ignored: no source. Update the Brushing Shortcut.`,
   ].filter(Boolean);
   return send(

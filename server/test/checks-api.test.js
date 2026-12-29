@@ -28,12 +28,12 @@ const mac = async s => { clock.set(sp(s)); return (await call("permission", { ke
 async function workout(end, minutes = 35, bpm = 130) {
   clock.set(sp(end) + 5 * MIN);
   const lines = [];
-  for (let t = sp(end) - minutes * MIN; t <= sp(end); t += 30_000) lines.push(`${new Date(t).toISOString()},${bpm}`);
+  for (let t = sp(end) - minutes * MIN; t <= sp(end); t += 30_000) lines.push(`${new Date(t).toISOString()},${bpm},Randy's Apple Watch`);
   return call("workout", { key: "p", body: { samples_csv: lines.join("\n") } });
 }
 async function brush(s) {
   clock.set(sp(s) + 3 * MIN);
-  return call("brush", { key: "p", body: { brushes: [{ start: new Date(sp(s)).toISOString(), end: new Date(sp(s) + 150_000).toISOString() }] } });
+  return call("brush", { key: "p", body: { brushes: [{ start: new Date(sp(s)).toISOString(), end: new Date(sp(s) + 150_000).toISOString(), source: "Oral-B" }] } });
 }
 async function weigh(s, kg, extra = {}) { clock.set(sp(s)); return call("weight", { key: "p", body: { kg, format: "text", ...extra } }); }
 const mails = i => emails.slice(i).map(e => `${e.to === "friend@example.com" ? "partner" : "me"}: ${e.subject}`);

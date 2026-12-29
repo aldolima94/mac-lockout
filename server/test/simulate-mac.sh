@@ -35,6 +35,12 @@ case "\$*" in
 esac
 EOF
 for c in dscacheutil killall; do printf '#!/bin/bash\necho "%s $*" >> "%s/calls"\n' "$c" "$FAKE" > "$BIN/$c"; done
+# pmset: a screen that's on, unless the test made $FAKE/screen_off.
+cat > "$BIN/pmset" <<EOF
+#!/bin/bash
+echo "Assertion status system-wide:"
+[ -f "$FAKE/screen_off" ] || echo "   pid 1(powerd): PreventUserIdleSystemSleep named: \"Powerd - Prevent sleep while display is on\""
+EOF
 # profiles: prints whatever the test put in $FAKE/profiles (the installed profiles).
 cat > "$BIN/profiles" <<EOF
 #!/bin/bash
@@ -153,6 +159,8 @@ PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status | gre
 newlog; : > "$FAKE/calls"; fake_profile 00000000
 expect "Chrome profile: outdated" "an old profile is seen as outdated"
 expect "asked for the Chrome profile (outdated)" "asks for the new version"
+for i in $(seq 1 10); do curl -s "$URL/__test/redis?key=ml:chromeProfile" | grep -q outdated && break; sleep 1; done
+curl -s "$URL/__test/redis?key=ml:chromeProfile" | grep -q outdated && ok "the server hears that the profile is behind" || bad "profile state not reported"
 [ -e "$MACLOCKOUT_CHROME_POLICY" ] && bad "wrote the policy file over an outdated profile" || ok "still leaves the policy file alone"
 newlog; rm -f "$FAKE/profiles"
 expect "Chrome profile: missing" "profile removed → missing"
@@ -226,6 +234,25 @@ grep -q 'bootout gui/501' "$FAKE/calls" && ok "polite logout refused → bootout
 newlog; console randy
 expect "logged out randy" "logging back in → logged out again" 40
 
+echo "Lid closed — nobody is logged out until the screen is on"
+touch "$FAKE/screen_off"; newlog; : > "$FAKE/calls"; console randy
+expect "the screen is off, so randy is logged out when it comes on" "screen off → the logout waits"
+sleep 6
+[ "$(cat "$FAKE/console")" = randy ] && ! grep -q "aevtrlgo\|bootout gui\|loginwindow" "$FAKE/calls" && ok "no logout attempted while it's off" || { bad "logout attempted with the screen off"; cat "$FAKE/calls"; }
+[ "$(grep -c 'the screen is off' "$BASE/maclockout.log")" = 1 ] && ok "logged once" || bad "logged more than once"
+rm -f "$FAKE/screen_off"
+expect "logging out in 2s" "screen on → the short countdown (nobody was here while it was allowed)"
+touch "$FAKE/screen_off"; sleep 4
+grep -q "LOGGING OUT" "$BASE/maclockout.log" && bad "logged out although the lid was closed again" || ok "lid closed during the countdown → waits again"
+newlog; rm -f "$FAKE/screen_off"
+expect "logging out in 2s" "opened again → the short countdown again"
+expect "LOGGING OUT randy" "then the logout starts"
+touch "$FAKE/screen_off"
+expect "the screen went off before the logout finished" "lid closed mid-logout → no force, try again later" 25
+grep -q "bootout gui\|loginwindow$" "$FAKE/calls" && bad "forced a logout with the screen off" || ok "nothing force-quit"
+newlog; rm -f "$FAKE/screen_off"
+expect "logged out randy" "screen on → logged out" 40
+
 echo "Step 4/5 — workout"
 newlog
 export END=$(at 2026-12-14T20:25:00-03:00)
@@ -249,6 +276,17 @@ else
   newlog; curl -s "$URL/api/admin?key=a&action=reset-workouts" > /dev/null
   expect "logging out in 4s" "long grace used"
   expect "logged out randy" "logged out after grace" 40
+
+  echo "Allowed, then denied with the lid closed: opening it still gets the long grace, once"
+  curl -s "$URL/api/admin?key=a&action=override&minutes=60" > /dev/null; newlog; console randy
+  expect "ALLOWED" "allowed again"
+  sleep 2; touch "$FAKE/screen_off"; newlog
+  curl -s "$URL/api/admin?key=a&action=clear-override" > /dev/null
+  expect "the screen is off, so randy" "denied with the lid closed → waits"
+  rm -f "$FAKE/screen_off"
+  expect "logging out in 4s" "opened → time to save"
+  touch "$FAKE/screen_off"; sleep 3; newlog; rm -f "$FAKE/screen_off"
+  expect "logging out in 2s" "closing and opening it again doesn't buy more"
 fi
 
 fi
@@ -263,12 +301,14 @@ BODY=$(node -e "const e=Date.parse('2026-12-07T10:00:00-03:00'),o=[];for(let t=e
 curl -s -X POST "$URL/api/workout" -H "Authorization: Bearer p" -H "Content-Type: application/json" -d "$BODY" | grep -q '"cardio": true' && ok "Monday's cardio recorded" || bad "workout post"
 curl -s -X POST "$URL/api/brush" -H "Authorization: Bearer p" -H "Content-Type: application/json" \
   -d '{"brushes":[{"start":"2026-12-08T08:00:00-03:00","end":"2026-12-08T08:02:30-03:00","source":"Oral-B"}]}' > /dev/null
-newlog; : > "$FAKE/calls"; console randy
+touch "$FAKE/screen_off"; newlog; : > "$FAKE/calls"; console randy; sleep 6
+grep -q "notice:" "$BASE/maclockout.log" && bad "heads-up shown with the lid closed" || ok "heads-up waits for the screen"
+rm -f "$FAKE/screen_off"
 expect "notice: At 20:00 the Mac locks until you do a workout (30+ min) and brush your teeth (1 of 2 so far)." "heads-up shown on the Mac"
 grep -q "At 20:00 the Mac locks" "$FAKE/calls" && ok "shown in a dialog" || bad "no dialog"
 sleep 5; [ "$(grep -c 'notice:' "$BASE/maclockout.log")" = 1 ] && ok "shown once" || bad "notice repeated"
 PATH="$BIN:$PATH" MACLOCKOUT_BASE=$BASE bash "$ROOT/mac/maclockout" status > "$W/status.txt"
-grep -q "^Today's workout:  not yet (any workout, 30+ min)" "$W/status.txt" && grep -q "^Brushes today:    1 of 2 by 20:00" "$W/status.txt" \
+grep -q "^Today's workout:  not yet (any workout, 30+ min)" "$W/status.txt" && grep -q "^Brushes today:    1 of 2 by 20:00" "$W/status.txt" && grep -q "^Your data:        PROBLEM: Hevy: not connected" "$W/status.txt" \
   && ok "maclockout status shows today's checks" || { bad "maclockout status checks"; cat "$W/status.txt"; }
 curl -s "$URL/__test/advance?minutes=31" > /dev/null
 expect "LOCKED OUT: workout_due" "20:00 → locked: workout due"

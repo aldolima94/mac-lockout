@@ -35,7 +35,7 @@ const mailsSince = i => emails.slice(i).map(e => `${e.to === "friend@example.com
 
 function workoutBody(endTs) {
   const lines = [];
-  for (let t = endTs - 25 * MIN; t <= endTs; t += 30_000) lines.push(`${new Date(t).toISOString()},130`);
+  for (let t = endTs - 25 * MIN; t <= endTs; t += 30_000) lines.push(`${new Date(t).toISOString()},130,Randy's Apple Watch`);
   return { samples_csv: lines.join("\n") };
 }
 

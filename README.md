@@ -24,7 +24,9 @@ Until Jan 3 the [daily checks](#the-daily-checks-dec-7-2026-to-jan-3-2027) run: 
 
 The Mac daemon asks the server every 60 s. While the answer is no, whoever is logged in gets logged out, and logged out again after every new login. Nothing shuts the Mac down. An ALLOW is only good for its lease (≤15 min, and never past the moment the answer flips, like 20:00). If the daemon can't get a fresh ALLOW, it denies with `no_recent_allow`. The lease keeps running while the Mac sleeps, so after a sleep longer than the lease the Mac wakes with no ALLOW and Wi-Fi still joining (up to a minute on a new network or a phone hotspot). Then the daemon waits up to 90 s of awake time for the server before it starts the logout countdown, once per lost lease: closing and opening the lid again doesn't buy more time.
 
-**Heads-ups.** In the hour before 11:00 (no workout yet) and before 20:00 (second brush missing), the Mac shows a dialog once, e.g. "At 11:00 the Mac locks until you do a workout (30+ min)."
+**Lid closed.** Nobody is logged out while the screen is off, because macOS can't finish a logout then. The logout waits, and the countdown starts when the screen comes on: 60 s to save if you were logged in when the Mac locked, 10 s after that. If the Mac is allowed again by the time you open it, you're still logged in with your apps open.
+
+**Heads-ups.** In the hour before 11:00 (no workout yet) and before 20:00 (second brush missing), the Mac shows a dialog once (when the screen is on), e.g. "At 11:00 the Mac locks until you do a workout (30+ min)."
 
 **Email safeguard.** If the Mac keeps reporting someone logged in while the answer is no, for more than 5 minutes, the server emails you, and again every 30 minutes while it continues.
 
@@ -148,6 +150,7 @@ Apple Health names the app or device behind every sample, and the Shortcuts send
 - **Brushing** counts only from Oral-B, or the backup above.
 - Anything else is ignored. If it would have made a workout or a brush, **you and your partner both get an email**, once.
 - Shortcuts that don't send a source yet keep working until the first post that has one, and never from **Mon Jan 4, 2027** (`SOURCES_REQUIRED_FROM`).
+- **"Your data"** in the phone status and in `maclockout` says when the Watch, Oral-B and Hevy last worked, problems first (`lib/health.js`). A Shortcut that sends no source also says so in its answer, and you get an email about it once a day while it keeps doing that. If Hevy can't be read for an hour, you get one email.
 - The Watch didn't record a real workout? Ask for a credit (next section).
 
 ## Skips and workout credits
@@ -163,13 +166,13 @@ Two things only your partner can grant. You ask from the phone ([4](#4-passes-fr
 
 ## Blocked sites
 
-Blocked all the time: **x.com, twitter.com, ifood.com.br, ifood.com, rappi.com.br, rappi.com, uber.com, ubereats.com** (`BLOCKED_SITES` in `lib/sites.js`). Uber is on the list because iFood orders work inside it.
+Blocked all the time: **x.com, twitter.com, ifood.com.br, ifood.com, rappi.com.br, rappi.com, uber.com, ubereats.com, 99app.com, food.99app.com, 99food.com, 99food.com.br, keeta-global.com, aiqfome.com, aiqfome.com.br, ze.delivery, zedelivery.com.br, reddit.com, redd.it, old.reddit.com** (`BLOCKED_SITES` in `lib/sites.js`). Uber is on the list because iFood orders work inside it, and 99 because 99Food's menus are at 99app.com/99food.
 
 - **Chrome:** a managed Chrome policy (in `/Library/Managed Preferences/com.google.Chrome.plist`) blocks each domain and all its subdomains (`URLBlocklist`), in normal and incognito windows. Chrome shows its own "blocked" page. `chrome://policy` lists it.
 - **Adult sites, Chrome:** the same policy turns on Chrome's adult-site filter (`SafeSitesFilterBehavior`), forces Google SafeSearch, and sends all of Chrome's DNS through Cloudflare's family resolver (`DnsOverHttpsMode` = `secure`, `DnsOverHttpsTemplates` = `https://family.cloudflare-dns.com/dns-query`), which refuses adult domains. Incognito included. Secure mode has no fallback, so a hotel or airport Wi-Fi login page won't open in Chrome: use Safari for those. Sent as `adult_filter=true` (`ADULT_FILTER` in `lib/sites.js`).
-- **The Chrome profile.** macOS deletes hand-written files in `/Library/Managed Preferences` at every login and logout, and Chrome can start in that gap with no policies at all. So the daemon also writes the same settings as a configuration profile, `/Users/Shared/Mac Lockout Chrome.mobileconfig`, and asks you (a dialog, at each login and every hour) to install it: open the file, then approve it in **System Settings → General → Device Management**. Once it's installed, macOS itself puts Chrome's settings back at every login, and the daemon leaves Chrome's policy file alone. If the list changes, the daemon writes a new version of the file and asks again; the old version keeps blocking until then. If the profile is removed, the daemon goes back to writing the policy file itself (and clearing macOS's preferences cache so Chrome reloads it). `maclockout` shows `Chrome profile installed`, `OUTDATED` or `NOT installed`.
+- **The Chrome profile.** macOS deletes hand-written files in `/Library/Managed Preferences` at every login and logout, and Chrome can start in that gap with no policies at all. So the daemon also writes the same settings as a configuration profile, `/Users/Shared/Mac Lockout Chrome.mobileconfig`, and asks you (a dialog, at each login and every hour) to install it: open the file, then approve it in **System Settings → General → Device Management**. Once it's installed, macOS itself puts Chrome's settings back at every login, and the daemon leaves Chrome's policy file alone. If the list changes, the daemon writes a new version of the file and asks again; the old version keeps blocking until then, but **the new sites stay open in Chrome until you approve it**. Not approved (or not installed) 24 hours after the Mac first asked, with at least an hour at the Mac meanwhile → you and your partner get an email, again every 3 days until it's done (`PROFILE` in `lib/health.js`). If the profile is removed, the daemon goes back to writing the policy file itself (and clearing macOS's preferences cache so Chrome reloads it). `maclockout` shows `Chrome profile installed`, `OUTDATED` or `NOT installed`.
 - **Adult sites, Safari:** Screen Time → Content & Privacy Restrictions → Store, Web, Siri & Game Center Content → Web Content → **Limit Adult Websites**, set by your partner (he holds the Screen Time passcode).
-- **Safari, the list:** the hosts file points the domain and its `www.` nowhere. Safari private windows are already off through Screen Time.
+- **Safari, the list:** the hosts file points the domain and its `www.` nowhere. It has no wildcards, so a subdomain that works on its own needs its own entry (`old.reddit.com`, `food.99app.com`). Reddit's language addresses (`pt.reddit.com`, …) aren't listed: to close those in Safari, your partner adds reddit.com to Screen Time's never-allowed websites. Safari private windows are already off through Screen Time.
 - **Every other browser is closed on sight.** Every 5 s the daemon looks at the running apps. Any app that registers for web links (http/https), or is a known browser (Firefox, Tor, Opera, Brave, Edge, Vivaldi, Arc, Chromium, Chrome Canary/Beta/Dev, DuckDuckGo), gets quit, and force-quit 5 s later if it's still open, with a dialog saying why. Allowed: Chrome, Safari, the ChatGPT app (it registers for web links) and Claude (it doesn't today; listed in case it ever does). That list is `ALLOWED_BROWSERS` in `lib/sites.js`, sent as `allowed_browsers=…`, so allowing another browser also needs a merge. Until the Mac has heard the list from the server, it closes nothing.
 - The server sends the list to the Mac with every answer (`blocked_sites=…`). The daemon keeps the last list it got and puts the policy and the hosts lines back within 5 s if they're edited or deleted. Stopping the daemon doesn't lift them.
 - **Taking a site off** means changing `lib/sites.js` and your partner merging it. Adding one is the same change. There's no setting for it.
@@ -219,6 +222,7 @@ server/            Vercel project (root directory = server)
   lib/lifts.js       Hevy lifts, and one list of all workouts (pure)
   lib/hevy.js        fetches the lifts from Hevy
   lib/sources.js     which data sources count, and what gets flagged (pure)
+  lib/health.js      is your data getting through, and is the Chrome profile up to date (pure)
   lib/skips.js       skips and workout credits from your partner (pure)
   lib/skip-page.js   your partner's page for them (served by api/confirm)
   lib/page.js        the HTML shell of the email-link pages
@@ -470,6 +474,7 @@ The server tries the key with Hevy first and only keeps one that works. The key 
 
 | tab | one row per |
 |---|---|
+| Dashboard | (charts) this week against its goals, the last 12 weeks, body weight, and the exercise you pick in the gray cell |
 | Summary | week, and next to it one per exercise with your best weight |
 | Workouts | workout: times, type, total kg, minutes above 120 bpm. "Counted" = long enough to be a workout for the Mac |
 | Sets | set, warm-ups included |
@@ -477,6 +482,8 @@ The server tries the key with Hevy first and only keeps one that works. The key 
 
 - **Add your own columns** (notes, how it felt) to the right of a table; they move with their row. Don't move the script's columns: it stops and says so. Summary is rewritten every time.
 - The server only keeps cardio for 90 days and weights for 120. What's in the Sheet stays. A workout you edit or delete in Hevy changes in the Sheet too.
+- **Colors, widths and charts** are set once. Change them and they stay; **Workouts → Reset colors and charts** brings the originals back. The charts read a hidden tab, "Chart data".
+- **A new version of the script:** paste it over the old one in Apps Script, save, reload the Sheet, then **Workouts → Update now**. The keys and the hourly update stay.
 - Cardio next to a lift has no top heart rate, and neither does the lift.
 - If an update fails, Google emails you. **Workouts → Update now** shows what's wrong.
 - The keys are in your own script properties, not in the Sheet. Don't give anyone edit access: an editor could change the script.
@@ -577,6 +584,16 @@ To run it again: `/api/admin?key=ADMIN_KEY&action=reset-workouts`.
 - Before it activates, open the same link again and tap **Cancel it**. Status shows `4 of 4 left this month`, and `/api/events` shows `pass-day` → `pass-confirm` → `pass-cancel`.
 - Do a workout to get back in compliance.
 
+## Shipping more blocked sites and the data check (Dec 2026)
+
+No new environment variables. Merge before **Mon Jan 4, 2027**, so the warning about missing sources comes in time.
+
+1. **Merge** into `main` (your partner, on GitHub). Within a few minutes the Mac has the new list and Safari blocks the new sites.
+2. **Install** on the Mac: from the `mac` folder, `sudo ./install.sh`. The lid-closed fix, the partner's email about the profile and "Your data" in `maclockout` need it.
+3. **Approve the new Chrome profile:** open `/Users/Shared/Mac Lockout Chrome.mobileconfig`, then approve it in **System Settings → General → Device Management**. Until then the new sites still open in Chrome. Check: `maclockout` says `Chrome profile  installed`, and reddit.com shows Chrome's "blocked" page.
+4. **Phone:** run Report Workout and Brushing once, then look at the status. `Your data` should show a time for the Watch and for Oral-B, with no `PROBLEM`.
+5. **Reddit in Safari:** your partner adds reddit.com to Screen Time's never-allowed websites. That also covers Safari on the iPhone.
+
 ## Shipping the weekly rules (rules v5, phase 2)
 
 No new environment variables or Shortcuts. Nothing changes until **Mon Jan 4, 2027, 00:00 São Paulo**.
@@ -593,7 +610,7 @@ The rules change as soon as it's merged; there's no start date to check. The 20:
 
 1. **Merge** into `main` (your partner, on GitHub). Vercel deploys in about a minute. No new environment variables.
 2. **Hevy:** connect your account from the phone ([4e](#4e-hevy)).
-3. **Lifts:** within 5 minutes the scheduler's run answers `ok: true`. If Hevy fails for an hour, the scheduler check in Healthchecks goes red with the reason.
+3. **Lifts:** within 5 minutes the scheduler's run answers `ok: true`. If Hevy fails for an hour, the scheduler check in Healthchecks goes red with the reason, and you get an email.
 4. **Phone:** add the source to Report Workout ([3](#3-iphone-shortcut)) and Brushing ([4b](#4b-brushing-shortcut)), add the two Oral-B automations, and make the skip and credit Shortcuts ([4](#4-passes-from-the-iphone-shortcuts)). Do it before **Mon Jan 4**: from then on, data without a source doesn't count.
 5. **Mac** (optional): `sudo ./install.sh` from the `mac` folder, so `maclockout` also shows skips and lifts. The lock itself doesn't need it.
 6. **Try the skip once:** ask for one, have your partner approve it, then refuse it. The Mac should unlock, then lock again within about two minutes.
@@ -635,7 +652,7 @@ Nothing is blocked until both halves are in. No new environment variables.
 
 - Time zones: the nightly lockout, the daily checks and the weekend pool run on São Paulo time, which has no daylight saving time, so 20:00 is always 20:00 in Campinas. Passes, months and your emails still use New York time (`TIMEZONE` in `lib/time.js`).
 - Offline for more than 15 min logs you out (fail closed). Tune with `LEASE_MAX_SECONDS`. Right after a wake from a long sleep, it waits up to 90 s for the network first (`MACLOCKOUT_WAKE_WAIT` in the daemon).
-- Upstash budget: about 2 Redis commands per Mac check (once a minute), plus about 4 per scheduler run (every 5 min), plus one per minute of use (10:00–23:30 and weekends). That's at most ~170k a month against the free tier's 500k.
+- Upstash budget: about 2 Redis commands per Mac check (once a minute; 3 while a Chrome profile waits for approval), plus about 4 per scheduler run (every 5 min), plus one per minute of use (10:00–23:30 and weekends). That's at most ~170k a month against the free tier's 500k.
 - Vercel Hobby allows 12 functions per deployment. This uses 11 (one per file in `api/`).
 - Everything is free: Vercel Hobby, Upstash free, cron-job.org, Healthchecks Hobbyist (2 of 20 checks), and Gmail.
 - HealthKit on the Mac: macOS still has no Health app or Health data store. A native Mac HealthKit reader would also need a paid developer account. The iPhone Shortcut stays the workout pathway.
